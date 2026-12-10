@@ -15,6 +15,8 @@ _NEEDS_JAVASCRIPT = re.compile(
     re.IGNORECASE,
 )
 
+LITTLE_TEXT_CHARS = 500
+
 WARNING_EMPTY = (
     "No readable text was found. The page may build its content with JavaScript, "
     "which this tool does not run, so it cannot be monitored reliably."
@@ -22,6 +24,11 @@ WARNING_EMPTY = (
 WARNING_JAVASCRIPT = (
     "The page says it needs JavaScript. This tool reads the page without running "
     "JavaScript, so the text below may not match what you see in a browser."
+)
+WARNING_LITTLE_TEXT = (
+    "Only {length} characters of text were found. If the page shows more in your "
+    "browser, it probably loads its content with JavaScript, which this tool does "
+    "not run; that content will not be monitored."
 )
 WARNING_TRUNCATED = (
     "The page has more text than the configured limit ({limit} characters). "
@@ -55,6 +62,8 @@ def _warnings(content: PageContent, settings: Settings) -> list[str]:
         warnings.append(WARNING_EMPTY)
     elif len(content.text) < 1000 and _NEEDS_JAVASCRIPT.search(content.text):
         warnings.append(WARNING_JAVASCRIPT)
+    elif len(content.text) < LITTLE_TEXT_CHARS:
+        warnings.append(WARNING_LITTLE_TEXT.format(length=len(content.text)))
     if content.truncated:
         warnings.append(WARNING_TRUNCATED.format(limit=settings.max_extracted_text_chars))
     return warnings

@@ -55,6 +55,7 @@ CELL_TAGS = frozenset({"td", "th"})
 
 _HIDDEN_STYLE = re.compile(r"(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*hidden)\b", re.I)
 _TITLE_MAX_CHARS = 200
+_TITLE_CANDIDATES = 20
 
 
 @dataclass(frozen=True)
@@ -137,11 +138,14 @@ def _render_text(soup: BeautifulSoup) -> str:
 
 
 def _title(soup: BeautifulSoup) -> str | None:
-    tag = soup.find("title")
-    if not isinstance(tag, Tag):
-        return None
-    title = " ".join(tag.get_text(" ").split())
-    return title[:_TITLE_MAX_CHARS] or None
+    # The page's own <title>, not one inside an SVG/MathML drawing (those label
+    # icons, e.g. "Close"). Only the first few candidates are checked, so a
+    # hostile page with thousands of nested titles cannot make this slow.
+    for tag in soup.find_all("title", limit=_TITLE_CANDIDATES):
+        if isinstance(tag, Tag) and tag.find_parent(("svg", "math")) is None:
+            title = " ".join(tag.get_text(" ").split())
+            return title[:_TITLE_MAX_CHARS] or None
+    return None
 
 
 def _is_hidden(tag: Tag) -> bool:

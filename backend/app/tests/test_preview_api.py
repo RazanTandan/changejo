@@ -12,6 +12,7 @@ from httpx import ASGITransport, AsyncClient
 from app.main import create_app
 from app.services.address_policy import AddressPolicy
 from app.services.content import process_html
+from app.services.preview import WARNING_LITTLE_TEXT
 from app.services.safe_fetcher import FetchError, FetchLimits, FetchResult, SafeFetcher
 from app.tests.conftest import make_settings
 
@@ -82,6 +83,17 @@ async def test_preview_returns_text_title_and_hash(
     assert data["final_url"] == "https://example.com/docs"
     expected = process_html(stub.body, "utf-8", max_chars=1_000).content_hash
     assert data["content_hash"] == expected
+    assert data["warnings"] == [WARNING_LITTLE_TEXT.format(length=5)]
+
+
+async def test_little_text_warns_but_normal_page_does_not(
+    preview_client: AsyncClient, stub: StubFetcher
+) -> None:
+    stub.body = b"<body><p>Happening now. Join today. Sign in.</p></body>"
+    data = await preview(preview_client)
+    assert any("probably loads its content with JavaScript" in w for w in data["warnings"])  # type: ignore[attr-defined]
+    stub.body = ("<body><p>" + "Real article text. " * 30 + "</p></body>").encode()
+    data = await preview(preview_client)
     assert data["warnings"] == []
 
 
@@ -119,7 +131,6 @@ async def test_text_over_the_limit_is_truncated_and_warned(
 
 
 async def test_preview_text_is_capped_for_display(tmp_path: Path, stub: StubFetcher) -> None:
-    stub.body = ("<body>" + "<p>" + "x" * 90 + "</p>" * 1 + "</body>").encode() * 1
     stub.body = (
         "<body>" + "".join(f"<p>{i:06d} " + "y" * 90 + "</p>" for i in range(400)) + "</body>"
     ).encode()

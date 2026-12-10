@@ -1,6 +1,9 @@
+import difflib
 import hashlib
+import random
 import subprocess
 import sys
+import time
 
 from app.services.diff import TRUNCATION_NOTICE, unified_text_diff
 from app.services.fingerprint import content_hash
@@ -91,3 +94,75 @@ def test_large_diff_is_truncated_with_notice_but_counts_are_complete() -> None:
     assert len(result.text) <= 5_000 + len(TRUNCATION_NOTICE) + 1
     assert result.text.endswith(TRUNCATION_NOTICE)
     assert (result.added_lines, result.removed_lines) == (10_000, 10_000)
+
+
+def _apply(previous: str, diff_text: str) -> str:
+    """Apply a unified diff produced by ``unified_text_diff`` to ``previous``."""
+    old = previous.split("\n") if previous else []
+    new: list[str] = []
+    pos = 0
+    for line in diff_text.split("\n")[2:] if diff_text else []:
+        if line.startswith("@@"):
+            start = int(line.split()[1][1:].split(",")[0])
+            length = line.split()[1][1:].split(",")
+            # "-0,0" (pure insertion at the top) means "after line 0".
+            hunk_start = start if len(length) > 1 and length[1] == "0" else start - 1
+            new.extend(old[pos:hunk_start])
+            pos = hunk_start
+        elif line.startswith((" ", "-")):
+            assert old[pos] == line[1:], "context/removed line does not match"
+            if line.startswith(" "):
+                new.append(line[1:])
+            pos += 1
+        elif line.startswith("+"):
+            new.append(line[1:])
+    new.extend(old[pos:])
+    return "\n".join(new)
+
+
+def test_diff_round_trips_and_matches_difflib_format() -> None:
+    rng = random.Random(42)
+    for _ in range(3000):
+        a = "\n".join(rng.choice("abcde") for _ in range(rng.randint(0, 15)))
+        b = "\n".join(rng.choice("abcde") for _ in range(rng.randint(0, 15)))
+        for limit in (5_000, 3):  # exact, and forced approximate for larger changes
+            result = unified_text_diff(a, b, max_compare_lines=limit)
+            assert _apply(a, result.text) == b, (a, b, limit)
+            body = result.text.split("\n")[2:] if result.text else []
+            assert result.added_lines == sum(x.startswith("+") for x in body)
+            assert result.removed_lines == sum(x.startswith("-") for x in body)
+        # Same output as Python's difflib whenever the first/last lines differ
+        # or one side is empty (then there is nothing to set aside, so the
+        # comparison is identical).
+        a_lines, b_lines = (a.split("\n") if a else []), (b.split("\n") if b else [])
+        nothing_to_set_aside = (
+            not a_lines or not b_lines or (a_lines[0] != b_lines[0] and a_lines[-1] != b_lines[-1])
+        )
+        if nothing_to_set_aside:
+            expected = difflib.unified_diff(
+                a_lines, b_lines, fromfile="previous", tofile="current", lineterm="", n=3
+            )
+            assert unified_text_diff(a, b).text == "\n".join(expected)
+
+
+def test_local_edit_in_large_page_is_exact() -> None:
+    before = "\n".join(f"paragraph {i}" for i in range(100_000))
+    after = before.replace("paragraph 50000\n", "paragraph 50000 (updated)\n")
+    result = unified_text_diff(before, after)
+    assert result.approximate is False
+    assert (result.added_lines, result.removed_lines) == (1, 1)
+    assert "@@ -49998,7 +49998,7 @@" in result.text
+
+
+def test_hostile_repetitive_pages_are_diffed_quickly() -> None:
+    # ~100 distinct lines each repeated ~1000 times: difflib's worst case
+    # (took ~26 s before the line limit was added).
+    rng = random.Random(3)
+    values = [f"v{i}" for i in range(101)]
+    before = "\n".join(rng.choice(values) for _ in range(100_000))
+    after = "\n".join(rng.choice(values) for _ in range(100_000))
+    started = time.perf_counter()
+    result = unified_text_diff(before, after)
+    assert time.perf_counter() - started < 10
+    assert result.approximate is True
+    assert _apply(before, unified_text_diff(before, after, max_chars=10**9).text) == after

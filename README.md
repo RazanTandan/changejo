@@ -77,6 +77,11 @@ API docs: http://127.0.0.1:3000/api/docs (development mode).
   and repeated spaces, invisible characters, extra blank lines). Words, numbers, dates,
   and line order are never changed.
 - The fingerprint is SHA-256 of the normalized text; diffs are standard unified diffs.
+  Diff work is bounded: if a change spans more than 5,000 lines, the changed block is
+  shown as replaced as a whole (still correct, less precise) instead of being compared
+  line by line, which could take very long on hostile pages.
+- The preview warns when a page has very little text (under 500 characters), which
+  usually means its content is loaded with JavaScript.
 - Limitation: the page is read as static HTML. Text that a site adds with JavaScript is
   not seen, and CSS layout is not computed (adjacent inline elements styled as separate
   blocks can appear joined, e.g. `GitHubRepository`). The preview warns when a page

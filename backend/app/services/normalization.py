@@ -6,10 +6,13 @@ punctuation, headings, table values, or the order of lines).
 
 Steps, in order:
 1. Line endings -> "\\n".
-2. Unicode NFC (e.g. "e" + combining accent and "é" become identical).
-3. Invisible characters removed: zero-width space, BOM, soft hyphen, and
+2. Invisible characters removed: zero-width space, BOM, soft hyphen, and
    control characters other than newline and tab.
-4. Unicode space separators (non-breaking space etc.) and tabs -> " ".
+3. Unicode space separators (non-breaking space etc.) and tabs -> " ".
+4. Unicode NFC (e.g. "e" + combining accent and "é" become identical). This
+   runs after steps 2-3, because removing a character can bring a letter and
+   its accent together; composing first would leave them uncomposed until a
+   second pass, and normalizing twice must not change the text.
 5. Runs of spaces -> one space; each line trimmed.
 6. At most one blank line in a row; leading/trailing blank lines removed.
 
@@ -29,9 +32,9 @@ _BLANK_RUNS = re.compile(r"\n{3,}")
 
 def normalize_text(text: str) -> str:
     text = text.replace("\r\n", "\n").replace("\r", "\n")
-    text = unicodedata.normalize("NFC", text)
     text = text.translate(_INVISIBLE)
     text = "".join(_clean_char(ch) for ch in text)
+    text = unicodedata.normalize("NFC", text)
     lines = (_SPACES.sub(" ", line).strip() for line in text.split("\n"))
     text = "\n".join(lines)
     text = _BLANK_RUNS.sub("\n\n", text)

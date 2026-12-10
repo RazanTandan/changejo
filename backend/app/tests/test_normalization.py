@@ -1,3 +1,5 @@
+import random
+
 import pytest
 
 from app.services.normalization import normalize_text
@@ -56,6 +58,24 @@ def test_line_order_is_preserved() -> None:
 def test_normalization_is_idempotent(raw: str) -> None:
     once = normalize_text(raw)
     assert normalize_text(once) == once
+
+
+def test_removed_character_between_letter_and_accent_is_idempotent() -> None:
+    # Removing the soft hyphen / NUL brings "e" next to its combining accent;
+    # the result must already be composed, or a second pass would change it.
+    for raw in ("e\u00ad\u0301", "e\x00\u0301", "e\u200b\u0301"):
+        once = normalize_text(raw)
+        assert once == "\u00e9"
+        assert normalize_text(once) == once
+
+
+def test_idempotent_on_random_tricky_text() -> None:
+    alphabet = "ae \t\n\r\u00a0\u00ad\u200b\ufeff\x00\x07\u0301\u0308\u2028\u2029\u3000\u2000"
+    rng = random.Random(1234)
+    for _ in range(3000):
+        raw = "".join(rng.choice(alphabet) for _ in range(rng.randint(0, 12)))
+        once = normalize_text(raw)
+        assert normalize_text(once) == once, ascii(raw)
 
 
 def test_formatting_only_differences_normalize_equal() -> None:

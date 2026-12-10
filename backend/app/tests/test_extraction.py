@@ -29,6 +29,13 @@ def test_title_is_returned_separately_not_in_text() -> None:
     assert "Release" not in normalize_text(page.text)
 
 
+def test_svg_icon_title_is_not_the_page_title() -> None:
+    icon_only = b"<html><body><svg><title>Close icon</title></svg><p>Hi</p></body></html>"
+    assert extract_text(icon_only).title is None
+    both = b"<body><svg><title>Icon</title></svg><title>Real page</title><p>x</p></body>"
+    assert extract_text(both).title == "Real page"
+
+
 def test_missing_title_is_none() -> None:
     assert extract_text(b"<p>x</p>").title is None
 
