@@ -6,6 +6,9 @@ the real APScheduler loop with the app's startup/shutdown.
 """
 
 import asyncio
+import itertools
+import logging
+import random
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
@@ -19,11 +22,12 @@ from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from app.db.base import utcnow
-from app.db.models import CheckRun, Monitor
+from app.db.models import ChangeEvent, CheckRun, Monitor, Observation
 from app.main import create_app
+from app.services.safe_fetcher import FetchError, FetchResult
 from app.services.scheduler import Scheduler, due_monitor_ids
 from app.tests.conftest import make_settings
-from app.tests.test_checks import StubWebsite, create, get_json
+from app.tests.test_checks import StubWebsite, create, get_json, page
 
 
 @asynccontextmanager
@@ -62,6 +66,13 @@ async def wait_until(condition: Callable[[], Awaitable[bool]], seconds: float = 
     async with asyncio.timeout(seconds):
         while not await condition():  # noqa: ASYNC110
             await asyncio.sleep(0.02)
+
+
+def fetches(site: StubWebsite, n: int) -> Callable[[], Awaitable[bool]]:
+    async def reached() -> bool:
+        return len(site.calls) >= n
+
+    return reached
 
 
 async def idle(scheduler: Scheduler) -> None:
@@ -145,10 +156,10 @@ async def test_tick_respects_the_concurrency_limit(
     site.gate = asyncio.Event()
 
     await scheduler.tick()
-    await asyncio.sleep(0.05)
     assert scheduler.running_checks == 2  # max_concurrent_checks=2
+    await wait_until(fetches(site, 2))
     await scheduler.tick()  # full: starts nothing more
-    await asyncio.sleep(0.05)
+    await asyncio.sleep(0.1)
     assert len(site.calls) == 2
 
     site.gate.set()
@@ -210,8 +221,6 @@ async def test_missed_schedules_are_coalesced_into_one_check(
 async def test_failed_check_is_retried_at_the_next_interval(
     app_client: tuple[FastAPI, AsyncClient], site: StubWebsite
 ) -> None:
-    from app.services.safe_fetcher import FetchError
-
     app, client = app_client
     scheduler: Scheduler = app.state.scheduler
     monitor = await create(client)
@@ -382,8 +391,134 @@ async def test_manual_check_on_the_most_overdue_monitor_does_not_block_others(
         await asyncio.wait_for(site.entered.wait(), timeout=5)
 
         await scheduler.tick()  # one free slot: goes to the other monitor
-        await asyncio.sleep(0.05)
+        await wait_until(fetches(site, 2))
         assert site.calls == ["https://example.com/busy", "https://example.com/other"]
         site.gate.set()
         await asyncio.wait_for(manual, timeout=5)
         await idle(scheduler)
+
+
+# --- stress: everything at once, then check the data still makes sense ------------------
+
+
+class ChaoticWebsite(StubWebsite):
+    """Random delays, random content changes, random failures; records any
+    moment where two fetches of the same URL overlap."""
+
+    def __init__(self, rng: random.Random) -> None:
+        super().__init__()
+        self.rng = rng
+        self.active: dict[str, int] = {}
+        self.overlaps: list[str] = []
+
+    async def fetch(self, url: str) -> FetchResult:
+        self.active[url] = self.active.get(url, 0) + 1
+        if self.active[url] > 1:
+            self.overlaps.append(url)
+        try:
+            await asyncio.sleep(self.rng.uniform(0, 0.02))
+            roll = self.rng.random()
+            if roll < 0.2:
+                raise FetchError("timeout", "The website did not respond in time")
+            self.body = page(f"Version {self.rng.randint(1, 3)}", url)
+            return await super().fetch(url)
+        finally:
+            self.active[url] -= 1
+
+
+async def test_stress_scheduler_with_concurrent_api_changes(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    rng = random.Random(7)
+    site = ChaoticWebsite(rng)
+    async with running_app(tmp_path, site, max_concurrent_checks=4) as (app, client):
+        scheduler: Scheduler = app.state.scheduler
+        ids = [(await create(client, f"https://example.com/{i}"))["id"] for i in range(30)]
+
+        async def random_api_call() -> None:
+            monitor_id = rng.choice(ids)
+            action = rng.choice(["pause", "resume", "url", "interval", "check", "delete", "get"])
+            if action == "pause":
+                await client.post(f"/api/monitors/{monitor_id}/pause")
+            elif action == "resume":
+                await client.post(f"/api/monitors/{monitor_id}/resume")
+            elif action == "url":
+                url = f"https://example.com/{monitor_id}/v{rng.randint(1, 3)}"
+                await client.patch(f"/api/monitors/{monitor_id}", json={"url": url})
+            elif action == "interval":
+                seconds = rng.choice([300, 600, 3600])
+                await client.patch(
+                    f"/api/monitors/{monitor_id}", json={"check_interval_seconds": seconds}
+                )
+            elif action == "check":
+                await client.post(f"/api/monitors/{monitor_id}/check")
+            elif action == "delete" and rng.random() < 0.3:
+                await client.delete(f"/api/monitors/{monitor_id}")
+            else:
+                await client.get(f"/api/monitors/{monitor_id}")
+
+        for _round in range(8):
+            async with sessionmaker_of(app)() as session:  # make everything due again
+                await session.execute(
+                    update(Monitor)
+                    .where(Monitor.is_active.is_(True))
+                    .values(next_check_at=utcnow() - timedelta(seconds=1))
+                )
+                await session.commit()
+
+            async def drain() -> None:
+                # Tick repeatedly (sometimes two at once) until nothing is due.
+                for _ in range(12):
+                    await asyncio.gather(scheduler.tick(), scheduler.tick())
+                    await asyncio.sleep(0.03)
+
+            await asyncio.gather(drain(), *[random_api_call() for _ in range(15)])
+            await idle(scheduler)
+        await idle(scheduler)
+
+        async with sessionmaker_of(app)() as session:
+            runs = list(await session.scalars(select(CheckRun)))
+            monitors = list(await session.scalars(select(Monitor)))
+            observations = {o.id: o for o in await session.scalars(select(Observation))}
+            events = list(await session.scalars(select(ChangeEvent)))
+
+    assert len(runs) > 100  # the stress actually ran
+    assert site.overlaps == [], "two checks of the same monitor ran at once"
+    assert [r.id for r in runs if r.status == "running"] == []
+    for run in runs:
+        assert run.finished_at is not None
+        if run.status == "failed":
+            assert run.error_code and run.observation_id is None
+        else:
+            assert run.observation_id in observations
+    for monitor in monitors:
+        assert (monitor.next_check_at is None) == (not monitor.is_active), monitor.id
+    for event in events:
+        previous = observations[event.previous_observation_id]
+        current = observations[event.current_observation_id]
+        assert previous.monitor_id == current.monitor_id == event.monitor_id
+        assert previous.url_revision == current.url_revision  # never across URL edits
+        assert previous.content_hash != current.content_hash
+        assert previous.id < current.id
+    # Within one monitor and URL, consecutive saved versions always differ.
+    by_key: dict[tuple[int, int], list[Observation]] = {}
+    for obs in sorted(observations.values(), key=lambda o: o.id):
+        by_key.setdefault((obs.monitor_id, obs.url_revision), []).append(obs)
+    for versions in by_key.values():
+        for older, newer in itertools.pairwise(versions):
+            assert older.content_hash != newer.content_hash
+    assert [r.getMessage() for r in caplog.records if r.levelno >= logging.ERROR] == []
+
+
+async def test_simultaneous_ticks_still_respect_the_concurrency_limit(
+    app_client: tuple[FastAPI, AsyncClient], site: StubWebsite
+) -> None:
+    app, client = app_client
+    scheduler: Scheduler = app.state.scheduler
+    for i in range(6):
+        await create(client, f"https://example.com/{i}")
+    site.gate = asyncio.Event()
+    await asyncio.gather(scheduler.tick(), scheduler.tick(), scheduler.tick())
+    assert scheduler.running_checks == 2  # max_concurrent_checks=2
+    site.gate.set()
+    await idle(scheduler)

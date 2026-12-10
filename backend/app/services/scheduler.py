@@ -128,6 +128,9 @@ class Scheduler:
         except Exception:
             logger.exception("Scheduler could not query due monitors")
             return
+        # Recount after the query: other ticks or finished checks may have
+        # changed the number of running checks while we waited for the database.
+        free = self._settings.max_concurrent_checks - len(self._tasks)
         for monitor_id in candidates:
             if free <= 0 or self._stopping:
                 break

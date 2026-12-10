@@ -261,6 +261,10 @@ class CheckRunner:
             if run is None or monitor is None:
                 # Deleted while the page was being fetched; history went with it.
                 raise NotFoundError("The monitor was deleted while it was being checked")
+            if run.status != CheckRunStatus.RUNNING:
+                # Already finished (a late "interrupted" after the result was
+                # saved): a run's outcome is recorded exactly once.
+                return run
 
             now = self._clock()
             run.finished_at = now

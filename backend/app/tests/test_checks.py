@@ -576,3 +576,21 @@ async def test_cancelled_check_is_recorded_as_interrupted_right_away(
     assert after["last_status"] == "pending"  # not a website failure
     assert after["next_check_at"] == before["next_check_at"]  # still due
     assert not runner.is_running(monitor["id"])
+
+
+async def test_late_interruption_does_not_overwrite_a_saved_result(
+    app: FastAPI, client: AsyncClient
+) -> None:
+    # A cancellation can arrive just after the result was committed (e.g. while
+    # the database session closes). Recording "interrupted" must then do nothing.
+    monitor = await create(client)
+    run = await check(client, monitor["id"])
+    runner: CheckRunner = app.state.check_runner
+    started = checks_module._Started(
+        run["id"], monitor["id"], monitor["url"], 1, ts(run["started_at"])
+    )
+    await runner._record_interrupted(started)
+
+    runs = (await get_json(client, f"/api/monitors/{monitor['id']}/checks"))["items"]
+    assert [(r["status"], r["error_code"]) for r in runs] == [("baseline", None)]
+    assert runs[0]["observation_id"] == run["observation_id"]
