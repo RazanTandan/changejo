@@ -1,13 +1,10 @@
-import { BackendStatus } from "@/components/BackendStatus";
+import { MonitorList } from "@/components/MonitorList";
 
 export default function Home() {
   return (
     <main className="container">
-      <h1>Webpage Change Monitor</h1>
-      <p className="muted">
-        Project skeleton. Monitors, previews, and change history arrive in later milestones.
-      </p>
-      <BackendStatus />
+      <h1>Monitors</h1>
+      <MonitorList />
     </main>
   );
 }

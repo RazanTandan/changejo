@@ -1,0 +1,146 @@
+"use client";
+
+import Link from "next/link";
+import { use } from "react";
+
+import { DiffView } from "@/components/DiffView";
+import { safeHref, type IdParams } from "@/components/MonitorDetail";
+import { ErrorState, Loading, Notice, TextBlock } from "@/components/ui";
+import { formatCount, formatDateTime } from "@/lib/format";
+import { useApi } from "@/lib/useApi";
+import type { ChangeDetail, Observation } from "@/types/api";
+
+const VALID_ID = /^[1-9]\d{0,15}$/;
+
+export function ChangePage({ params }: { params: IdParams }) {
+  const { id } = use(params);
+  return <ChangeView id={id} />;
+}
+
+export function ObservationPage({ params }: { params: IdParams }) {
+  const { id } = use(params);
+  return <ObservationView id={id} />;
+}
+
+export function ChangeView({ id }: { id: string }) {
+  const valid = VALID_ID.test(id);
+  const change = useApi<ChangeDetail>(valid ? `/changes/${id}` : null);
+  if (!valid) return <Missing what="Change" />;
+  if (change.loading) return <Loading label="Loading change…" />;
+  if (change.error === "Change not found") return <Missing what="Change" />;
+  if (change.error || !change.data)
+    return <ErrorState message={change.error ?? "No data"} onRetry={change.reload} />;
+
+  const c = change.data;
+  const href = safeHref(c.monitor_url);
+  return (
+    <div className="stack">
+      <p>
+        <Link href={`/monitors/${c.monitor_id}`}>← {c.monitor_name}</Link>
+      </p>
+      <h1>Change detected {formatDateTime(c.created_at)}</h1>
+      <dl className="facts card">
+        <dt>Page</dt>
+        <dd className="break">
+          {href ? (
+            <a href={href} target="_blank" rel="noopener noreferrer">
+              {c.monitor_url}
+            </a>
+          ) : (
+            c.monitor_url
+          )}
+        </dd>
+        <dt>Previous version</dt>
+        <dd>{formatDateTime(c.previous_observation.fetched_at)}</dd>
+        <dt>Current version</dt>
+        <dd>{formatDateTime(c.current_observation.fetched_at)}</dd>
+        <dt>Lines</dt>
+        <dd>
+          <span className="count-added">+{formatCount(c.added_lines)} added</span>,{" "}
+          <span className="count-removed">−{formatCount(c.removed_lines)} removed</span>
+        </dd>
+      </dl>
+      {c.diff_approximate && (
+        <Notice tone="info">
+          This change was too large to compare line by line, so the changed block is shown as
+          replaced as a whole.
+        </Notice>
+      )}
+      {c.diff_truncated && (
+        <Notice tone="info">
+          The diff is too large to show in full; it is cut off below. The full previous and current
+          text is available further down.
+        </Notice>
+      )}
+      <h2>What changed</h2>
+      <p className="muted small">
+        <span className="count-added">+ added lines</span> ·{" "}
+        <span className="count-removed">− removed lines</span> · unmarked lines are unchanged
+        context.
+      </p>
+      <DiffView diff={c.diff_text} />
+      <h2>Full text</h2>
+      <FullText label="Previous version" observation={c.previous_observation} />
+      <FullText label="Current version" observation={c.current_observation} />
+    </div>
+  );
+}
+
+function FullText({ label, observation }: { label: string; observation: Observation }) {
+  return (
+    <details className="card">
+      <summary>
+        {label} ({formatCount(observation.extracted_text.length)} characters)
+      </summary>
+      <TextBlock text={observation.extracted_text} label={`${label} text`} />
+    </details>
+  );
+}
+
+export function ObservationView({ id }: { id: string }) {
+  const valid = VALID_ID.test(id);
+  const observation = useApi<Observation>(valid ? `/observations/${id}` : null);
+  if (!valid) return <Missing what="Saved version" />;
+  if (observation.loading) return <Loading label="Loading saved version…" />;
+  if (observation.error === "Observation not found") return <Missing what="Saved version" />;
+  if (observation.error || !observation.data)
+    return <ErrorState message={observation.error ?? "No data"} onRetry={observation.reload} />;
+
+  const o = observation.data;
+  return (
+    <div className="stack">
+      <p>
+        <Link href={`/monitors/${o.monitor_id}`}>← Back to monitor</Link>
+      </p>
+      <h1>Saved version from {formatDateTime(o.fetched_at)}</h1>
+      <dl className="facts card">
+        <dt>Requested URL</dt>
+        <dd className="break">{o.requested_url}</dd>
+        <dt>Final URL</dt>
+        <dd className="break">{o.final_url}</dd>
+        <dt>Response</dt>
+        <dd>
+          HTTP {o.http_status_code}, {o.content_type ?? "unknown type"}
+        </dd>
+        <dt>Text</dt>
+        <dd>
+          {formatCount(o.text_length)} characters
+          {o.text_truncated && " (cut at the configured size limit)"}
+        </dd>
+        <dt>Fingerprint</dt>
+        <dd className="mono break">{o.content_hash}</dd>
+      </dl>
+      <TextBlock text={o.extracted_text} label="Saved page text" />
+    </div>
+  );
+}
+
+function Missing({ what }: { what: string }) {
+  return (
+    <div className="empty">
+      <h1>{what} not found</h1>
+      <p className="muted">It may have been deleted with its monitor.</p>
+      <Link href="/">Back to monitors</Link>
+    </div>
+  );
+}

@@ -6,6 +6,12 @@ import prettier from "eslint-config-prettier/flat";
 const eslintConfig = defineConfig([
   ...nextVitals,
   ...nextTs,
+  {
+    rules: {
+      // Website text is untrusted: never inject it as HTML.
+      "react/no-danger": "error",
+    },
+  },
   // Must come last: turns off ESLint rules that conflict with Prettier formatting.
   prettier,
   // Override default ignores of eslint-config-next.

@@ -3,11 +3,10 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–6 complete: project skeleton, database,
-> monitor API (create/list/edit/pause/resume/delete), safe page fetcher, text
-> extraction/normalization/fingerprint/diff with a preview API, checks with saved
-> history, and automatic scheduled checks with restart recovery. The dashboard UI is
-> not implemented yet (use the API docs).
+> **Status:** V1 under construction. Milestones 1–7 complete: project skeleton, database,
+> monitor API, safe page fetcher, text extraction/normalization/diff with preview,
+> checks with saved history, automatic scheduled checks with restart recovery, and the
+> web dashboard. Native-verified; Docker pending.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -47,6 +46,25 @@ npm run dev
 ```
 
 Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/api/docs
+
+## Using the dashboard
+
+- **Monitors** (home): every monitor with its status, last/next check, and interval.
+  Refreshes every 15 seconds.
+- **Add monitor**: enter a URL and press **Preview** to see exactly the text that will
+  be tracked. Then choose a name and how often to check, and **Save**. The first check
+  runs right away and becomes the baseline (no change is reported for it). An invalid
+  or blocked URL (for example a private network address) cannot be saved. If the site
+  itself fails (timeout, error page, not HTML), you can still save it; failed checks
+  are shown in its history and retried at the normal interval.
+- **Monitor page**: **Check now**, **Pause**/**Resume**, **Edit** (name, interval),
+  **Change URL** (starts a new baseline), and **Delete** (asks for confirmation; removes
+  all history). Tabs show detected **Changes**, the **Check history** (including
+  errors), and **Saved versions** of the page text.
+- **Change page**: what changed, as lines added (+) and removed (−), plus the full
+  previous and current text.
+
+Page text from monitored sites is always displayed as plain text, never as HTML.
 
 ## Try the safe fetcher
 
@@ -182,7 +200,7 @@ uv run pytest                # tests
 cd frontend
 npm run lint
 npm run format:check        # Prettier
-npm test                    # Vitest (proxy tests)
+npm test                    # Vitest (unit and component tests)
 npm run typecheck
 npm run build
 ```
@@ -191,3 +209,10 @@ npm run build
 
 - Fetches pages with plain HTTP requests only. Pages that require JavaScript rendering,
   a login, or that block automated requests cannot be monitored.
+- **Change URL** on a monitor's page does not show a preview first (Add monitor does).
+  Its first check runs right away; if the new URL is blocked or fails, that shows in
+  the monitor's status and check history.
+- The dashboard is not live-pushed: it refreshes every 10–15 seconds (and when the
+  browser tab becomes visible again).
+- Unknown monitor/change IDs show a "not found" page in the browser, but the HTTP
+  status of that page is still 200 (the check happens client-side).

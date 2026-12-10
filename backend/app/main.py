@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes import health, history, monitors
+from app.api.routes import config, health, history, monitors
 from app.api.schemas.errors import ErrorResponse, FieldError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -112,6 +112,7 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
         return _error(500, "Internal server error", "internal_error")
 
     app.include_router(health.router, prefix="/api")
+    app.include_router(config.router, prefix="/api")
     app.include_router(monitors.router, prefix="/api")
     app.include_router(history.router, prefix="/api")
     return app
