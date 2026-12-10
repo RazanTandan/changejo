@@ -57,6 +57,9 @@ class Settings(BaseSettings):
     fetch_max_response_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
     max_extracted_text_chars: int = Field(default=500_000, ge=1_000, le=5_000_000)
     max_url_length: int = Field(default=2048, ge=64, le=8192)
+    # Ports the fetcher may connect to. Keeps the app from being used to probe
+    # arbitrary services (SSH, databases, ...) on public hosts.
+    fetch_allowed_ports: list[int] = Field(default_factory=lambda: [80, 443, 8080, 8443])
 
     # --- Optional Telegram notifications ----------------------------------
     telegram_bot_token: SecretStr | None = None
@@ -86,6 +89,10 @@ class Settings(BaseSettings):
                 f"APP_BIND_HOST={self.bind_host!r} is not a loopback address. This app has no "
                 "authentication; set APP_ALLOW_NETWORK_BIND=true only if you understand the risk."
             )
+        if not self.fetch_allowed_ports or any(
+            not 1 <= port <= 65535 for port in self.fetch_allowed_ports
+        ):
+            raise ValueError("APP_FETCH_ALLOWED_PORTS must be a non-empty list of valid ports")
         if "*" in self.cors_allowed_origins:
             raise ValueError("APP_CORS_ALLOWED_ORIGINS must not contain '*'")
         if bool(self.telegram_bot_token) != bool(self.telegram_chat_id):

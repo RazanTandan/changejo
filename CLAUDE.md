@@ -40,5 +40,11 @@ Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run ty
 
 - Never claim a check passed without running it and seeing it pass.
 - Never weaken SSRF/security controls to make tests pass.
+- Only `app/services/safe_fetcher.py` may contact monitored websites. Security tests in
+  `app/tests/test_safe_fetcher.py` were mutation-checked (each control removed -> some
+  test fails); keep it that way when changing the fetcher.
+- Manual fetch check: `uv run python -m app.tools.fetch <url>` (from `backend/`).
+- When editing files with scripts on Windows, always read/write bytes as UTF-8 with LF;
+  `test_repository_hygiene.py` enforces this.
 - Treat fetched page text as untrusted; never render it as HTML.
 - No product name, logo, or LICENSE until the founder decides.
