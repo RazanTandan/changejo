@@ -3,8 +3,9 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestone 1 (project skeleton) complete.
-> Monitoring features are not implemented yet.
+> **Status:** V1 under construction. Milestones 1–2 complete: project skeleton, database,
+> and monitor API (create/list/edit/pause/resume/delete). Page fetching and change
+> detection are not implemented yet.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -44,6 +45,17 @@ npm run dev
 ```
 
 Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/api/docs
+
+## Database
+
+SQLite file at `data/monitor.db` (git-ignored). The backend applies pending schema
+migrations automatically at startup. Manual migration commands, from `backend/`:
+
+```bash
+uv run alembic upgrade head                          # apply migrations
+uv run alembic check                                 # models and migrations in sync?
+uv run alembic revision --autogenerate -m "message"  # create a migration after changing models
+```
 
 ## Checks
 

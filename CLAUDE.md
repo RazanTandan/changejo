@@ -19,6 +19,10 @@ starting a milestone. Build V1 only; it is the source of truth for scope and sec
 
 - `backend/` — FastAPI, Python 3.14, uv. Config in `app/core/config.py` (env prefix
   `APP_`, root `.env`). Tests in `app/tests/`. Run with `uv run python -m app`.
+  DB: SQLAlchemy models in `app/db/models.py`; Alembic migrations in
+  `app/db/migrations/versions/` (applied automatically at startup). After changing a
+  model, autogenerate a migration and review it; `test_models_and_migrations_are_in_sync`
+  fails otherwise.
 - `frontend/` — Next.js 16 App Router + TypeScript. This Next.js version differs from
   older ones: read `frontend/AGENTS.md` and `frontend/node_modules/next/dist/docs/`.
 

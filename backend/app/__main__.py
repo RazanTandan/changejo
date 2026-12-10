@@ -4,6 +4,8 @@ Host and port come from validated settings, so the loopback-only default
 cannot be bypassed by forgetting a command-line flag.
 """
 
+from pathlib import Path
+
 import uvicorn
 
 from app.core.config import get_settings
@@ -17,6 +19,9 @@ def main() -> None:
         port=settings.bind_port,
         log_level=settings.log_level.lower(),
         reload=settings.env == "development",
+        # Watch only our source code, not .venv (installing packages there
+        # would otherwise trigger endless reloads).
+        reload_dirs=[str(Path(__file__).resolve().parent)],
         # Hide the "server: uvicorn" header.
         server_header=False,
     )

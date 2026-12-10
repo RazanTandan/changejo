@@ -1,0 +1,64 @@
+"""Request and response shapes for the monitor API."""
+
+from datetime import datetime
+from typing import Annotated
+
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+
+from app.db.models import NAME_MAX_LENGTH, URL_MAX_LENGTH, MonitorStatus
+
+# Whitespace is trimmed before the length checks run.
+MonitorName = Annotated[
+    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH)
+]
+# Detailed URL rules live in app/services/url_policy.py; this is only a size cap.
+MonitorUrl = Annotated[str, StringConstraints(min_length=1, max_length=URL_MAX_LENGTH)]
+# Configured min/max bounds are enforced in the service; these are hard limits.
+IntervalSeconds = Annotated[int, Field(ge=1, le=10 * 365 * 24 * 3600)]
+
+
+class MonitorCreate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: MonitorName
+    url: MonitorUrl
+    check_interval_seconds: IntervalSeconds
+
+
+class MonitorUpdate(BaseModel):
+    """Every field is optional; only the fields you send are changed.
+
+    Changing ``url`` starts a new baseline: the next successful check is not
+    compared with the old page.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    name: MonitorName | None = None
+    url: MonitorUrl | None = None
+    check_interval_seconds: IntervalSeconds | None = None
+
+
+class MonitorOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    name: str
+    url: str
+    url_revision: int
+    check_interval_seconds: int
+    is_active: bool
+    created_at: datetime
+    updated_at: datetime
+    next_check_at: datetime | None
+    last_attempt_at: datetime | None
+    last_success_at: datetime | None
+    last_status: MonitorStatus
+    last_error: str | None
+
+
+class MonitorList(BaseModel):
+    items: list[MonitorOut]
+    total: int
+    limit: int
+    offset: int
