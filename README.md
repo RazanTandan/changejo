@@ -1,4 +1,4 @@
-# Webpage Change Monitor (working name)
+# ChangeJo
 
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.

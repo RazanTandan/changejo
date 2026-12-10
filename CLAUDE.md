@@ -1,4 +1,4 @@
-# Webpage Change Monitor — agent guide
+# ChangeJo — agent guide
 
 The full V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md`. Read it before
 starting a milestone. Build V1 only; it is the source of truth for scope and security.
@@ -51,4 +51,4 @@ Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run ty
   `begin_write(session)` (`app/db/session.py`); otherwise SQLite allows lost updates
   (see `test_begin_write_prevents_lost_updates`). Never hold a transaction open while
   fetching a website.
-- No product name, logo, or LICENSE until the founder decides.
+- Product name: ChangeJo (chosen by the founder; may be renamed later). No logo or LICENSE until the founder decides.

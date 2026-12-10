@@ -4,7 +4,7 @@ import { AppHeader } from "@/components/AppHeader";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "Webpage Change Monitor",
+  title: "ChangeJo",
   description: "Self-hosted monitor for meaningful text changes on public webpages.",
   // A private, single-user tool: keep it out of search engines if ever exposed.
   robots: { index: false, follow: false },

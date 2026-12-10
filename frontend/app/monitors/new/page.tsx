@@ -2,7 +2,7 @@ import type { Metadata } from "next";
 
 import { AddMonitorForm } from "@/components/AddMonitorForm";
 
-export const metadata: Metadata = { title: "Add monitor · Webpage Change Monitor" };
+export const metadata: Metadata = { title: "Add monitor · ChangeJo" };
 
 export default function NewMonitorPage() {
   return (

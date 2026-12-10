@@ -5,7 +5,7 @@ export function AppHeader() {
     <header className="app-header">
       <div className="container header-inner">
         <Link href="/" className="brand">
-          Webpage Change Monitor
+          ChangeJo
         </Link>
         <nav aria-label="Main">
           <Link href="/">Monitors</Link>

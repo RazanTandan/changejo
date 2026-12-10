@@ -4,7 +4,7 @@ import { Suspense } from "react";
 import { ChangePage } from "@/components/ChangeView";
 import { Loading } from "@/components/ui";
 
-export const metadata: Metadata = { title: "Change · Webpage Change Monitor" };
+export const metadata: Metadata = { title: "Change · ChangeJo" };
 
 // The ID is only known at request time, so it is read inside <Suspense>
 // (required with Cache Components); the data itself loads in the browser.

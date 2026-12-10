@@ -66,7 +66,7 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
     # Next.js proxy can reach them during development.
     docs_enabled = settings.env != "production"
     app = FastAPI(
-        title="Webpage Change Monitor API",
+        title="ChangeJo API",
         version="0.1.0",
         docs_url="/api/docs" if docs_enabled else None,
         redoc_url=None,
