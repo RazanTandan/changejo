@@ -3,9 +3,10 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–3 complete: project skeleton, database,
-> monitor API (create/list/edit/pause/resume/delete), and the safe page fetcher.
-> Text extraction, change detection, and scheduling are not implemented yet.
+> **Status:** V1 under construction. Milestones 1–4 complete: project skeleton, database,
+> monitor API (create/list/edit/pause/resume/delete), safe page fetcher, and text
+> extraction/normalization/fingerprint/diff with a preview API. Scheduled checks and
+> the dashboard UI are not implemented yet.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -56,6 +57,30 @@ cd backend
 uv run python -m app.tools.fetch https://www.python.org/
 uv run python -m app.tools.fetch http://169.254.169.254/   # blocked: private address
 ```
+
+## Preview a page
+
+`POST /api/monitors/preview` with `{"url": "https://..."}` fetches the page safely and
+returns the text a monitor would track (nothing is saved). Try it in the interactive
+API docs: http://127.0.0.1:3000/api/docs (development mode).
+
+## How page text is extracted
+
+- Removed: `<head>` (the `<title>` is returned separately), scripts, styles, `noscript`,
+  `template`, SVG, iframes, embedded objects, comments, and elements hidden with the
+  `hidden` attribute or an inline `display:none` / `visibility:hidden` style.
+- Kept on purpose: navigation, headers, footers, tables, and lists. Guessing which parts
+  "matter" could hide real changes; the trade-off is that menu changes count as changes.
+- Block elements (paragraphs, list items, headings, table rows) become lines; inline
+  elements (links, bold text) stay within their line; table cells are joined with ` | `.
+- Normalization only removes formatting noise (line endings, Unicode forms, non-breaking
+  and repeated spaces, invisible characters, extra blank lines). Words, numbers, dates,
+  and line order are never changed.
+- The fingerprint is SHA-256 of the normalized text; diffs are standard unified diffs.
+- Limitation: the page is read as static HTML. Text that a site adds with JavaScript is
+  not seen, and CSS layout is not computed (adjacent inline elements styled as separate
+  blocks can appear joined, e.g. `GitHubRepository`). The preview warns when a page
+  appears to need JavaScript.
 
 ## Fetch security (SSRF protection)
 

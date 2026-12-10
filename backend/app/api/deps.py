@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.session import get_session
+from app.services.safe_fetcher import SafeFetcher
 
 
 def get_app_settings(request: Request) -> Settings:
@@ -14,5 +15,11 @@ def get_app_settings(request: Request) -> Settings:
     return settings
 
 
+def get_fetcher(request: Request) -> SafeFetcher:
+    fetcher: SafeFetcher = request.app.state.fetcher
+    return fetcher
+
+
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
+FetcherDep = Annotated[SafeFetcher, Depends(get_fetcher)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]

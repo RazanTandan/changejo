@@ -22,3 +22,18 @@ class NotFoundError(ServiceError):
 class ValidationFailedError(ServiceError):
     status_code = 422
     code = "validation_error"
+
+
+class PageFetchError(ServiceError):
+    """Fetching a page failed. ``code`` is the fetcher's error code.
+
+    422 when the URL itself is the problem (invalid or blocked); otherwise 502
+    (Bad Gateway: the remote website failed, not this application).
+    """
+
+    _USER_INPUT_CODES = frozenset({"invalid_url", "blocked_destination"})
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status_code = 422 if code in self._USER_INPUT_CODES else 502

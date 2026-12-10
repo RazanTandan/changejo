@@ -65,6 +65,31 @@ class MonitorUpdate(BaseModel):
         return self
 
 
+class PreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    url: MonitorUrl
+
+
+class PreviewResponse(BaseModel):
+    """What a monitor for this URL would see right now. Nothing is saved."""
+
+    requested_url: str
+    final_url: str
+    redirect_count: int
+    status_code: int
+    content_type: str | None
+    title: str | None
+    # The text shown here is capped at ``text_preview_chars``; the monitored
+    # text can be longer (up to the configured extraction limit).
+    text: str
+    text_length: int
+    text_preview_truncated: bool
+    text_truncated_by_limit: bool
+    content_hash: str
+    warnings: list[str]
+
+
 class MonitorOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

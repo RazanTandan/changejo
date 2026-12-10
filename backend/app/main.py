@@ -17,6 +17,7 @@ from app.core.logging import configure_logging
 from app.db.migrate import run_migrations
 from app.db.session import create_engine, create_sessionmaker
 from app.services.errors import ServiceError
+from app.services.safe_fetcher import SafeFetcher
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +29,7 @@ def _error(
     return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True))
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
 
@@ -39,6 +40,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         await run_migrations(engine)
         app.state.engine = engine
         app.state.sessionmaker = create_sessionmaker(engine)
+        # One shared fetcher: its concurrency limit applies to the whole app.
+        app.state.fetcher = fetcher or SafeFetcher.from_settings(settings)
         logger.info("Backend started")
         yield
         # Shutdown: close database connections cleanly.
