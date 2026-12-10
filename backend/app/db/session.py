@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from fastapi import Request
-from sqlalchemy import event
+from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -53,3 +53,16 @@ async def get_session(request: Request) -> AsyncIterator[AsyncSession]:
     sessionmaker: async_sessionmaker[AsyncSession] = request.app.state.sessionmaker
     async with sessionmaker() as session:
         yield session
+
+
+async def begin_write(session: AsyncSession) -> None:
+    """Start a write transaction that takes SQLite's write lock *before* reading.
+
+    Call it first in any unit of work that reads rows and then writes based on
+    what it read. Without it, two such units of work (e.g. a check saving its
+    result while the user edits the monitor) can both read the old state, and
+    the later commit silently overwrites the earlier one ("lost update").
+    With it, the second one waits (up to ``busy_timeout``) and then reads the
+    committed state. Write transactions are kept short, so waits are brief.
+    """
+    await session.execute(text("BEGIN IMMEDIATE"))

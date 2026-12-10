@@ -1,5 +1,8 @@
 """Monitor lifecycle: create, list, read, edit, pause, resume, delete.
 
+Every function that reads and then writes starts with ``begin_write`` so a
+concurrent check cannot interleave with it (see ``app/db/session.py``).
+
 Scheduling policy (``next_check_at`` is the persisted source of truth):
 
 - Create: status ``pending``; first check due immediately.
@@ -20,6 +23,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import Monitor, MonitorStatus
+from app.db.session import begin_write
 from app.services.errors import NotFoundError, ValidationFailedError
 from app.services.url_policy import InvalidUrlError, normalize_url
 
@@ -96,6 +100,7 @@ async def update_monitor(
     now: datetime | None = None,
 ) -> Monitor:
     now = now or utcnow()
+    await begin_write(session)
     monitor = await get_monitor(session, monitor_id)
 
     # Validate everything before changing anything.
@@ -132,6 +137,7 @@ async def update_monitor(
 async def pause_monitor(
     session: AsyncSession, monitor_id: int, *, now: datetime | None = None
 ) -> Monitor:
+    await begin_write(session)
     monitor = await get_monitor(session, monitor_id)
     if monitor.is_active:
         monitor.is_active = False
@@ -145,6 +151,7 @@ async def resume_monitor(
     session: AsyncSession, monitor_id: int, *, now: datetime | None = None
 ) -> Monitor:
     now = now or utcnow()
+    await begin_write(session)
     monitor = await get_monitor(session, monitor_id)
     if not monitor.is_active:
         monitor.is_active = True
@@ -156,6 +163,7 @@ async def resume_monitor(
 
 async def delete_monitor(session: AsyncSession, monitor_id: int) -> None:
     """Delete a monitor and (via ON DELETE CASCADE) all of its history."""
+    await begin_write(session)
     monitor = await get_monitor(session, monitor_id)
     await session.delete(monitor)
     await session.commit()

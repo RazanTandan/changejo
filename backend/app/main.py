@@ -10,12 +10,13 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes import health, monitors
+from app.api.routes import health, history, monitors
 from app.api.schemas.errors import ErrorResponse, FieldError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
 from app.db.migrate import run_migrations
 from app.db.session import create_engine, create_sessionmaker
+from app.services.checks import CheckRunner, recover_interrupted_runs
 from app.services.errors import ServiceError
 from app.services.safe_fetcher import SafeFetcher
 
@@ -39,9 +40,13 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
         engine = create_engine(settings.database_path)
         await run_migrations(engine)
         app.state.engine = engine
-        app.state.sessionmaker = create_sessionmaker(engine)
+        sessionmaker = create_sessionmaker(engine)
+        app.state.sessionmaker = sessionmaker
+        # Checks still marked "running" were cut off by a crash or forced stop.
+        await recover_interrupted_runs(sessionmaker)
         # One shared fetcher: its concurrency limit applies to the whole app.
         app.state.fetcher = fetcher or SafeFetcher.from_settings(settings)
+        app.state.check_runner = CheckRunner(sessionmaker, app.state.fetcher, settings)
         logger.info("Backend started")
         yield
         # Shutdown: close database connections cleanly.
@@ -99,6 +104,7 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
 
     app.include_router(health.router, prefix="/api")
     app.include_router(monitors.router, prefix="/api")
+    app.include_router(history.router, prefix="/api")
     return app
 
 

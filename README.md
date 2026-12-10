@@ -3,10 +3,11 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–4 complete: project skeleton, database,
-> monitor API (create/list/edit/pause/resume/delete), safe page fetcher, and text
-> extraction/normalization/fingerprint/diff with a preview API. Scheduled checks and
-> the dashboard UI are not implemented yet.
+> **Status:** V1 under construction. Milestones 1–5 complete: project skeleton, database,
+> monitor API (create/list/edit/pause/resume/delete), safe page fetcher, text
+> extraction/normalization/fingerprint/diff with a preview API, and checks with saved
+> history (run on demand for now). Automatic scheduling and the dashboard UI are not
+> implemented yet.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -107,6 +108,38 @@ The backend fetches user-supplied URLs, so it treats them as hostile:
 - No cookies, credentials, or proxy settings (`HTTP_PROXY` etc.) are used. Logs omit
   query strings and credentials.
 
+## How a check works
+
+`POST /api/monitors/{id}/check` checks a monitor now (automatic scheduling arrives in a
+later milestone). Each check:
+
+1. Records a check run (`running`), then fetches the page with no database transaction
+   open, and extracts and normalizes its text.
+2. Compares the SHA-256 fingerprint with the latest saved text for the monitor's
+   current URL:
+   - nothing saved yet → **baseline** (saved; no change reported);
+   - same fingerprint → **unchanged** (nothing new saved);
+   - different → **changed**: the new text and a change event with a diff are saved
+     together (all or nothing).
+3. A failed fetch is recorded as a **failed** run with an error code. It never replaces
+   or deletes saved text.
+4. The next check is due one interval after this check started.
+
+Rules:
+
+- One check per monitor at a time (a second request gets `409 check_in_progress`).
+  Paused monitors are not checked (`409 monitor_paused`).
+- Editing the URL starts a new baseline. If the URL is edited *during* a check, that
+  check's result is discarded (`url_changed`). Deleting a monitor during a check saves
+  nothing.
+- If the extraction rules change in a new version, the next check starts a new baseline
+  rather than reporting a change that is not on the page.
+- Checks interrupted by a crash are marked failed (`interrupted`) at the next startup.
+
+History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest first;
+`limit` 1–200, `offset`), `GET /api/observations/{id}` (full saved text), and
+`GET /api/changes/{id}` (diff plus previous and current text).
+
 ## Database
 
 SQLite file at `data/monitor.db` (git-ignored). The backend applies pending schema
@@ -118,7 +151,7 @@ uv run alembic check                                 # models and migrations in 
 uv run alembic revision --autogenerate -m "message"  # create a migration after changing models
 ```
 
-## Checks
+## Code quality checks
 
 ```bash
 # backend

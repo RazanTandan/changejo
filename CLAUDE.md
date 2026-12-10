@@ -47,4 +47,8 @@ Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run ty
 - When editing files with scripts on Windows, always read/write bytes as UTF-8 with LF;
   `test_repository_hygiene.py` enforces this.
 - Treat fetched page text as untrusted; never render it as HTML.
+- Any unit of work that reads rows and then writes based on them must start with
+  `begin_write(session)` (`app/db/session.py`); otherwise SQLite allows lost updates
+  (see `test_begin_write_prevents_lost_updates`). Never hold a transaction open while
+  fetching a website.
 - No product name, logo, or LICENSE until the founder decides.

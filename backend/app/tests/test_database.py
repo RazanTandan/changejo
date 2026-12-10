@@ -1,5 +1,6 @@
 """Database-level guarantees: migrations, pragmas, constraints, UTC handling."""
 
+import asyncio
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -10,7 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.migrate import run_migrations
 from app.db.models import ChangeEvent, Monitor, Observation
-from app.db.session import create_engine
+from app.db.session import begin_write, create_engine, create_sessionmaker
 
 
 async def test_migrations_create_all_tables_and_are_repeatable(tmp_path: Path) -> None:
@@ -148,3 +149,42 @@ async def test_foreign_keys_are_off_during_migration_and_on_afterwards(
     await engine.dispose()
     assert seen["during"] == 0
     assert after == 1
+
+
+@pytest.mark.parametrize("use_begin_write", [True, False])
+async def test_begin_write_prevents_lost_updates(tmp_path: Path, use_begin_write: bool) -> None:
+    """A read-then-write unit of work must not overwrite a concurrent commit.
+
+    The "checker" reads a value, waits (like a slow check), then writes based
+    on what it read; the "editor" commits a change in between. With
+    ``begin_write`` the editor waits for the checker and both changes survive.
+    Without it (the ``False`` case documents the problem) one is lost.
+    """
+    engine = create_engine(tmp_path / "race.db")
+    sessionmaker = create_sessionmaker(engine)
+    async with engine.begin() as connection:
+        await connection.exec_driver_sql("CREATE TABLE counter (id INTEGER PRIMARY KEY, n INT)")
+        await connection.exec_driver_sql("INSERT INTO counter VALUES (1, 1)")
+
+    async def checker() -> None:
+        async with sessionmaker() as session:
+            if use_begin_write:
+                await begin_write(session)
+            n = (await session.execute(text("SELECT n FROM counter"))).scalar_one()
+            await asyncio.sleep(0.2)
+            await session.execute(text("UPDATE counter SET n = :n"), {"n": n * 100})
+            await session.commit()
+
+    async def editor() -> None:
+        await asyncio.sleep(0.05)
+        async with sessionmaker() as session:
+            await begin_write(session)
+            await session.execute(text("UPDATE counter SET n = n + 1"))
+            await session.commit()
+
+    await asyncio.gather(checker(), editor())
+    async with sessionmaker() as session:
+        final = (await session.execute(text("SELECT n FROM counter"))).scalar_one()
+    await engine.dispose()
+    # Serialized: checker 1 -> 100, then editor -> 101. Lost update: 100.
+    assert final == (101 if use_begin_write else 100)

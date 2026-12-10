@@ -25,6 +25,7 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    false,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -76,7 +77,9 @@ class Monitor(Base):
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
-    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow, onupdate=utcnow)
+    # Last change made by the user (set explicitly by the monitor service;
+    # checks update the last_* fields below, not this one).
+    updated_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     # Source of truth for scheduling (persisted, survives restarts).
     next_check_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     last_attempt_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
@@ -113,6 +116,9 @@ class Observation(Base):
     http_status_code: Mapped[int] = mapped_column(Integer)
     content_type: Mapped[str | None] = mapped_column(String(200))
     extracted_text: Mapped[str] = mapped_column(Text)
+    # True if the page had more text than the configured limit and only the
+    # first part was stored (changes after that point are not detected).
+    text_truncated: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     content_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 hex digest
     response_bytes: Mapped[int | None] = mapped_column(Integer)
     extractor_version: Mapped[str | None] = mapped_column(String(20))
@@ -173,6 +179,9 @@ class ChangeEvent(Base):
     created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
     diff_text: Mapped[str] = mapped_column(Text)
     diff_truncated: Mapped[bool] = mapped_column(Boolean, default=False)
+    # True if the change was too large to compare line by line, so the diff
+    # shows the changed block as replaced as a whole (see services/diff.py).
+    diff_approximate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     added_lines: Mapped[int] = mapped_column(Integer, default=0)
     removed_lines: Mapped[int] = mapped_column(Integer, default=0)
 

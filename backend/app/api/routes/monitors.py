@@ -2,8 +2,10 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Response, status
 
-from app.api.deps import FetcherDep, SessionDep, SettingsDep
+from app.api.deps import CheckRunnerDep, FetcherDep, SessionDep, SettingsDep
+from app.api.routes.history import observation_summary
 from app.api.schemas.errors import ErrorResponse
+from app.api.schemas.history import ChangeSummary, CheckRunOut, ObservationSummary, Page
 from app.api.schemas.monitors import (
     MonitorCreate,
     MonitorList,
@@ -12,6 +14,7 @@ from app.api.schemas.monitors import (
     PreviewRequest,
     PreviewResponse,
 )
+from app.services import history
 from app.services import monitors as service
 from app.services.preview import preview_page
 
@@ -124,3 +127,76 @@ async def delete_monitor(monitor_id: MonitorId, session: SessionDep) -> Response
     """Delete the monitor and all of its check history, observations, and changes."""
     await service.delete_monitor(session, monitor_id)
     return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+
+# --- checks and history -------------------------------------------------------
+
+HistoryLimit = Annotated[int, Query(ge=1, le=200)]
+HistoryOffset = Annotated[int, Query(ge=0)]
+
+
+@router.post(
+    "/{monitor_id}/check",
+    response_model=CheckRunOut,
+    responses={409: {"model": ErrorResponse, "description": "Paused, or already being checked"}},
+)
+async def check_now(monitor_id: MonitorId, runner: CheckRunnerDep) -> CheckRunOut:
+    """Check the page now and wait for the result.
+
+    A website problem is not an error response: it is a check with status
+    ``failed`` and an ``error_code``. The next scheduled check is computed from
+    this check's start time.
+    """
+    return CheckRunOut.model_validate(await runner.run_check(monitor_id))
+
+
+@router.get("/{monitor_id}/checks", response_model=Page[CheckRunOut])
+async def list_checks(
+    monitor_id: MonitorId,
+    session: SessionDep,
+    limit: HistoryLimit = 50,
+    offset: HistoryOffset = 0,
+) -> Page[CheckRunOut]:
+    """Every check attempt, newest first, including failures."""
+    items, total = await history.list_check_runs(session, monitor_id, limit=limit, offset=offset)
+    return Page[CheckRunOut](
+        items=[CheckRunOut.model_validate(run) for run in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{monitor_id}/observations", response_model=Page[ObservationSummary])
+async def list_observations(
+    monitor_id: MonitorId,
+    session: SessionDep,
+    limit: HistoryLimit = 50,
+    offset: HistoryOffset = 0,
+) -> Page[ObservationSummary]:
+    """Saved versions of the page text (baselines and changes), newest first.
+    Text is not included; fetch one with ``GET /api/observations/{id}``."""
+    rows, total = await history.list_observations(session, monitor_id, limit=limit, offset=offset)
+    return Page[ObservationSummary](
+        items=[observation_summary(row.observation, row.text_length) for row in rows],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{monitor_id}/changes", response_model=Page[ChangeSummary])
+async def list_changes(
+    monitor_id: MonitorId,
+    session: SessionDep,
+    limit: HistoryLimit = 50,
+    offset: HistoryOffset = 0,
+) -> Page[ChangeSummary]:
+    """Detected changes, newest first. The diff is in ``GET /api/changes/{id}``."""
+    items, total = await history.list_changes(session, monitor_id, limit=limit, offset=offset)
+    return Page[ChangeSummary](
+        items=[ChangeSummary.model_validate(event) for event in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.session import get_session
+from app.services.checks import CheckRunner
 from app.services.safe_fetcher import SafeFetcher
 
 
@@ -20,6 +21,12 @@ def get_fetcher(request: Request) -> SafeFetcher:
     return fetcher
 
 
+def get_check_runner(request: Request) -> CheckRunner:
+    runner: CheckRunner = request.app.state.check_runner
+    return runner
+
+
 SessionDep = Annotated[AsyncSession, Depends(get_session)]
 FetcherDep = Annotated[SafeFetcher, Depends(get_fetcher)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
+CheckRunnerDep = Annotated[CheckRunner, Depends(get_check_runner)]

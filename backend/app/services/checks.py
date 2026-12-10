@@ -1,0 +1,367 @@
+"""Run one check of one monitor and save the result.
+
+A check goes through these steps:
+
+1. Start (short write transaction): confirm the monitor exists and is active,
+   create a CheckRun with status ``running``, and record ``last_attempt_at``.
+2. Fetch and process the page with *no* database transaction open (a slow
+   website must never block the database).
+3. Compare with the latest successful observation for the monitor's current
+   URL (``url_revision``):
+   - none yet (or extraction rules changed since): ``baseline``;
+   - same SHA-256 hash: ``unchanged``;
+   - different hash: ``changed``, with a diff.
+4. Save (one short write transaction, all or nothing): the run's outcome, a
+   new Observation for a baseline/change, a ChangeEvent for a change, and the
+   monitor's status and next check time.
+
+A failed fetch records a failed run and the error. It never creates,
+replaces, or deletes an observation, so the last good text is kept.
+
+Overlap: a monitor can only have one check at a time. ``CheckRunner`` keeps
+the IDs of monitors being checked in memory. That is enough because V1 runs a
+single backend process; runs left ``running`` by a crash are marked failed at
+startup (``recover_interrupted_runs``).
+
+Edits during a check: if the URL was changed while the page was being
+fetched, the result belongs to the old URL and is discarded (the run is
+recorded as failed with code ``url_changed``). If the monitor was deleted,
+nothing is saved. If it was paused, the result is saved but no next check is
+scheduled.
+
+Next check: ``last_attempt_at + interval`` (never in the past), for success
+and failure alike. Failures are simply retried at the normal interval.
+"""
+
+import asyncio
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from sqlalchemy import select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from app.core.config import Settings
+from app.db.base import utcnow
+from app.db.models import (
+    ERROR_MESSAGE_MAX_LENGTH,
+    ChangeEvent,
+    CheckRun,
+    CheckRunStatus,
+    Monitor,
+    MonitorStatus,
+    Observation,
+)
+from app.db.session import begin_write
+from app.services.content import PageContent, process_html
+from app.services.diff import DiffResult, unified_text_diff
+from app.services.errors import NotFoundError, ServiceError
+from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
+
+logger = logging.getLogger(__name__)
+
+ERROR_URL_CHANGED = "url_changed"
+ERROR_INTERRUPTED = "interrupted"
+ERROR_INTERNAL = "internal_error"
+
+
+class CheckInProgressError(ServiceError):
+    status_code = 409
+    code = "check_in_progress"
+
+    def __init__(self) -> None:
+        super().__init__("A check of this monitor is already running")
+
+
+class MonitorPausedError(ServiceError):
+    status_code = 409
+    code = "monitor_paused"
+
+    def __init__(self) -> None:
+        super().__init__("The monitor is paused; resume it to run checks")
+
+
+@dataclass(frozen=True)
+class _Started:
+    run_id: int
+    monitor_id: int
+    url: str
+    url_revision: int
+    started_at: datetime
+
+
+@dataclass(frozen=True)
+class _Previous:
+    id: int
+    content_hash: str
+    extracted_text: str
+    extractor_version: str | None
+
+
+class CheckRunner:
+    """Runs checks; guarantees at most one check per monitor at a time."""
+
+    def __init__(
+        self,
+        sessionmaker: async_sessionmaker[AsyncSession],
+        fetcher: SafeFetcher,
+        settings: Settings,
+        *,
+        clock: Callable[[], datetime] = utcnow,
+    ) -> None:
+        self._sessionmaker = sessionmaker
+        self._fetcher = fetcher
+        self._settings = settings
+        self._clock = clock
+        self._running: set[int] = set()
+
+    def is_running(self, monitor_id: int) -> bool:
+        return monitor_id in self._running
+
+    async def run_check(self, monitor_id: int) -> CheckRun:
+        """Check one monitor now and return the finished CheckRun.
+
+        Raises NotFoundError, MonitorPausedError, or CheckInProgressError.
+        Problems with the website itself are not exceptions: they are
+        recorded as a failed run and returned.
+        """
+        # Check-and-add with no ``await`` in between: atomic in asyncio.
+        if monitor_id in self._running:
+            raise CheckInProgressError()
+        self._running.add(monitor_id)
+        try:
+            return await self._run(monitor_id)
+        finally:
+            self._running.discard(monitor_id)
+
+    async def _run(self, monitor_id: int) -> CheckRun:
+        started = await self._start(monitor_id)
+        try:
+            fetched = await self._fetcher.fetch(started.url)
+            content = await asyncio.to_thread(
+                process_html,
+                fetched.body,
+                fetched.charset,
+                max_chars=self._settings.max_extracted_text_chars,
+            )
+            previous = await self._latest_observation(started)
+            diff = None
+            if (
+                previous is not None
+                and _comparable(previous, content)
+                and previous.content_hash != content.content_hash
+            ):
+                # Diffing is CPU work on up to two large texts: off the event loop.
+                diff = await asyncio.to_thread(
+                    unified_text_diff, previous.extracted_text, content.text
+                )
+        except FetchError as exc:
+            return await self._finish(
+                started, error=(exc.code, exc.message), http_status=exc.http_status
+            )
+        except Exception:
+            # Never leave a run stuck in "running" because of a bug; the
+            # details go to the log, not to the API.
+            logger.exception("Unexpected error while checking monitor %s", monitor_id)
+            return await self._finish(
+                started, error=(ERROR_INTERNAL, "Unexpected error while processing the page")
+            )
+        try:
+            return await self._finish(
+                started, fetched=fetched, content=content, previous=previous, diff=diff
+            )
+        except ServiceError:
+            raise
+        except Exception:
+            # Saving failed and was rolled back as a whole (no half-saved
+            # observation/change). Record the attempt as failed instead.
+            logger.exception("Could not save the result of checking monitor %s", monitor_id)
+            return await self._finish(
+                started, error=(ERROR_INTERNAL, "Unexpected error while saving the result")
+            )
+
+    async def _start(self, monitor_id: int) -> _Started:
+        async with self._sessionmaker() as session:
+            await begin_write(session)
+            monitor = await session.get(Monitor, monitor_id)
+            if monitor is None:
+                raise NotFoundError("Monitor not found")
+            if not monitor.is_active:
+                raise MonitorPausedError()
+            now = self._clock()
+            run = CheckRun(monitor_id=monitor_id, started_at=now, status=CheckRunStatus.RUNNING)
+            session.add(run)
+            monitor.last_attempt_at = now
+            await session.commit()
+            return _Started(run.id, monitor_id, monitor.url, monitor.url_revision, now)
+
+    async def _latest_observation(self, started: _Started) -> _Previous | None:
+        async with self._sessionmaker() as session:
+            obs = await session.scalar(
+                select(Observation)
+                .where(
+                    Observation.monitor_id == started.monitor_id,
+                    Observation.url_revision == started.url_revision,
+                )
+                .order_by(Observation.fetched_at.desc(), Observation.id.desc())
+                .limit(1)
+            )
+            if obs is None:
+                return None
+            return _Previous(obs.id, obs.content_hash, obs.extracted_text, obs.extractor_version)
+
+    async def _finish(
+        self,
+        started: _Started,
+        *,
+        fetched: FetchResult | None = None,
+        content: PageContent | None = None,
+        previous: _Previous | None = None,
+        diff: DiffResult | None = None,
+        error: tuple[str, str] | None = None,
+        http_status: int | None = None,
+    ) -> CheckRun:
+        async with self._sessionmaker() as session:
+            await begin_write(session)
+            run = await session.get(CheckRun, started.run_id)
+            monitor = await session.get(Monitor, started.monitor_id)
+            if run is None or monitor is None:
+                # Deleted while the page was being fetched; history went with it.
+                raise NotFoundError("The monitor was deleted while it was being checked")
+
+            now = self._clock()
+            run.finished_at = now
+            run.duration_ms = max(0, int((now - started.started_at).total_seconds() * 1000))
+
+            if monitor.url_revision != started.url_revision:
+                # The result is for the old URL. Keep the run as a record of
+                # the attempt, but don't touch the monitor's (new-URL) state.
+                run.status = CheckRunStatus.FAILED
+                run.error_code = ERROR_URL_CHANGED
+                run.error_message = (
+                    "The monitor's URL was changed during this check; the result was discarded"
+                )
+                await session.commit()
+                return run
+
+            if error is not None or fetched is None or content is None:
+                code, message = error or (ERROR_INTERNAL, "Unexpected error")
+                run.status = CheckRunStatus.FAILED
+                run.error_code = code
+                run.error_message = _bounded(message)
+                run.http_status_code = http_status
+                monitor.last_status = MonitorStatus.FAILED
+                monitor.last_error = run.error_message
+            else:
+                await _save_success(
+                    session, started, monitor, run, fetched, content, previous, diff, now
+                )
+
+            if monitor.is_active:
+                due = started.started_at + timedelta(seconds=monitor.check_interval_seconds)
+                monitor.next_check_at = max(now, due)
+            await session.commit()
+            return run
+
+
+async def _save_success(
+    session: AsyncSession,
+    started: _Started,
+    monitor: Monitor,
+    run: CheckRun,
+    fetched: FetchResult,
+    content: PageContent,
+    previous: _Previous | None,
+    diff: DiffResult | None,
+    now: datetime,
+) -> None:
+    run.http_status_code = fetched.status_code
+    monitor.last_success_at = now
+    monitor.last_error = None
+
+    comparable = previous is not None and _comparable(previous, content)
+    if previous is not None and comparable and previous.content_hash == content.content_hash:
+        run.status = CheckRunStatus.UNCHANGED
+        run.observation_id = previous.id
+        monitor.last_status = MonitorStatus.UNCHANGED
+        return
+
+    observation = Observation(
+        monitor_id=started.monitor_id,
+        url_revision=started.url_revision,
+        fetched_at=now,
+        requested_url=started.url,
+        final_url=fetched.final_url,
+        http_status_code=fetched.status_code,
+        content_type=fetched.content_type,
+        extracted_text=content.text,
+        text_truncated=content.truncated,
+        content_hash=content.content_hash,
+        response_bytes=fetched.response_bytes,
+        extractor_version=content.extractor_version,
+    )
+    session.add(observation)
+    await session.flush()  # assigns observation.id
+    run.observation_id = observation.id
+
+    if previous is not None and comparable and diff is not None:
+        run.status = CheckRunStatus.CHANGED
+        monitor.last_status = MonitorStatus.CHANGED
+        session.add(
+            ChangeEvent(
+                monitor_id=started.monitor_id,
+                previous_observation_id=previous.id,
+                current_observation_id=observation.id,
+                created_at=now,
+                diff_text=diff.text,
+                diff_truncated=diff.truncated,
+                diff_approximate=diff.approximate,
+                added_lines=diff.added_lines,
+                removed_lines=diff.removed_lines,
+            )
+        )
+    else:
+        # First success for this URL, or the extraction rules changed since the
+        # last observation (text made by different rules would differ even
+        # though the page did not): this observation is the new baseline.
+        run.status = CheckRunStatus.BASELINE
+        monitor.last_status = MonitorStatus.UNCHANGED
+
+
+def _comparable(previous: _Previous, content: PageContent) -> bool:
+    return previous.extractor_version == content.extractor_version
+
+
+def _bounded(message: str) -> str:
+    if len(message) <= ERROR_MESSAGE_MAX_LENGTH:
+        return message
+    return message[: ERROR_MESSAGE_MAX_LENGTH - 1] + "…"
+
+
+async def recover_interrupted_runs(
+    sessionmaker: async_sessionmaker[AsyncSession], *, now: datetime | None = None
+) -> int:
+    """Mark runs left ``running`` by a crash or forced stop as failed.
+
+    Called at startup, before any check can start, so every ``running`` row
+    is necessarily stale. Their monitors keep their schedule and are checked
+    again when due.
+    """
+    async with sessionmaker() as session:
+        await begin_write(session)
+        result = await session.execute(
+            update(CheckRun)
+            .where(CheckRun.status == CheckRunStatus.RUNNING)
+            .values(
+                status=CheckRunStatus.FAILED,
+                finished_at=now or utcnow(),
+                error_code=ERROR_INTERRUPTED,
+                error_message="The backend stopped before this check finished",
+            )
+        )
+        await session.commit()
+    count: int = getattr(result, "rowcount", 0) or 0
+    if count:
+        logger.warning("Marked %d interrupted check run(s) as failed", count)
+    return count
