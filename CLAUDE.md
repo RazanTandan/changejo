@@ -1,6 +1,6 @@
 # ChangeJo — agent guide
 
-The full V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md`. Read it before
+The full V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md` (kept locally by the founder, not in git). Read it before
 starting a milestone. Build V1 only; it is the source of truth for scope and security.
 
 ## Founder decisions (beyond the handoff)
