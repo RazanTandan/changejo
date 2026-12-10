@@ -1,0 +1,36 @@
+# Webpage Change Monitor — agent guide
+
+The full V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md`. Read it before
+starting a milestone. Build V1 only; it is the source of truth for scope and security.
+
+## Founder decisions (beyond the handoff)
+
+- Build and verify natively first (uv + npm). Docker is not installed yet; all
+  Dockerfiles/Compose are deferred to Milestone 9. Until then, report V1 as
+  "native-verified, Docker pending".
+- Browser talks only to Next.js; `frontend/app/api/[...path]/route.ts` proxies `/api/*`
+  to the backend server-side. Backend is never browser-facing; CORS empty by default.
+- Telegram config via environment variables only (no token stored in the DB).
+- Check interval bounds: 300 s .. 604800 s (configurable).
+- One git commit per milestone. Stop for founder approval after each milestone.
+- Founder is learning: explain concepts briefly before implementing them.
+
+## Layout
+
+- `backend/` — FastAPI, Python 3.14, uv. Config in `app/core/config.py` (env prefix
+  `APP_`, root `.env`). Tests in `app/tests/`. Run with `uv run python -m app`.
+- `frontend/` — Next.js 16 App Router + TypeScript. This Next.js version differs from
+  older ones: read `frontend/AGENTS.md` and `frontend/node_modules/next/dist/docs/`.
+
+## Commands (run before reporting a milestone)
+
+Backend (from `backend/`): `uv run ruff check app`, `uv run ruff format --check app`,
+`uv run mypy app`, `uv run pytest`.
+Frontend (from `frontend/`): `npm run lint`, `npm run typecheck`, `npm run build`.
+
+## Rules
+
+- Never claim a check passed without running it and seeing it pass.
+- Never weaken SSRF/security controls to make tests pass.
+- Treat fetched page text as untrusted; never render it as HTML.
+- No product name, logo, or LICENSE until the founder decides.

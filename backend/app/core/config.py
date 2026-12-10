@@ -1,0 +1,105 @@
+"""Application configuration.
+
+All settings come from environment variables (prefix ``APP_``) or a local ``.env``
+file. They are validated once at startup: if a security-sensitive value is
+invalid, the app refuses to start instead of running in an unsafe state.
+"""
+
+import ipaddress
+from functools import lru_cache
+from pathlib import Path
+from typing import Literal, Self
+
+from pydantic import Field, SecretStr, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+# Repository-root .env (backend/app/core/config.py -> parents[3] is the repo root).
+_REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_prefix="APP_",
+        env_file=_REPO_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",  # the shared .env also holds frontend variables
+    )
+
+    # --- General ---------------------------------------------------------
+    env: Literal["development", "production", "test"] = "development"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+    # --- Network binding --------------------------------------------------
+    # The app has no authentication, so it listens on loopback by default.
+    bind_host: str = "127.0.0.1"
+    bind_port: int = Field(default=8000, ge=1, le=65535)
+    # Must be explicitly set to true to listen on a non-loopback address
+    # (needed later inside a Docker container, which is itself not published).
+    allow_network_bind: bool = False
+
+    # Browser origins allowed by CORS. Empty by default because the browser
+    # talks to the Next.js server, which forwards /api calls server-side.
+    cors_allowed_origins: list[str] = Field(default_factory=list)
+
+    # --- Storage ----------------------------------------------------------
+    database_path: Path = _REPO_ROOT / "data" / "monitor.db"
+
+    # --- Monitoring limits --------------------------------------------------
+    min_check_interval_seconds: int = Field(default=300, ge=60)  # 5 minutes
+    max_check_interval_seconds: int = Field(default=604_800, ge=60)  # 7 days
+    scheduler_poll_interval_seconds: int = Field(default=30, ge=5, le=600)
+    max_concurrent_checks: int = Field(default=4, ge=1, le=32)
+
+    # --- Fetcher limits ---------------------------------------------------
+    fetch_connect_timeout_seconds: float = Field(default=10.0, gt=0, le=60)
+    fetch_total_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
+    fetch_max_redirects: int = Field(default=5, ge=0, le=10)
+    fetch_max_response_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    max_extracted_text_chars: int = Field(default=500_000, ge=1_000, le=5_000_000)
+    max_url_length: int = Field(default=2048, ge=64, le=8192)
+
+    # --- Optional Telegram notifications ----------------------------------
+    telegram_bot_token: SecretStr | None = None
+    telegram_chat_id: str | None = None
+    # Base URL used to build links in notifications, e.g. http://127.0.0.1:3000
+    public_base_url: str | None = None
+
+    @model_validator(mode="after")
+    def _check_consistency(self) -> Self:
+        if self.max_check_interval_seconds < self.min_check_interval_seconds:
+            raise ValueError(
+                "APP_MAX_CHECK_INTERVAL_SECONDS must be >= APP_MIN_CHECK_INTERVAL_SECONDS"
+            )
+        if self.fetch_connect_timeout_seconds > self.fetch_total_timeout_seconds:
+            raise ValueError(
+                "APP_FETCH_CONNECT_TIMEOUT_SECONDS must be <= APP_FETCH_TOTAL_TIMEOUT_SECONDS"
+            )
+        if not self.allow_network_bind and not _is_loopback_host(self.bind_host):
+            raise ValueError(
+                f"APP_BIND_HOST={self.bind_host!r} is not a loopback address. This app has no "
+                "authentication; set APP_ALLOW_NETWORK_BIND=true only if you understand the risk."
+            )
+        if "*" in self.cors_allowed_origins:
+            raise ValueError("APP_CORS_ALLOWED_ORIGINS must not contain '*'")
+        if bool(self.telegram_bot_token) != bool(self.telegram_chat_id):
+            raise ValueError("Set both APP_TELEGRAM_BOT_TOKEN and APP_TELEGRAM_CHAT_ID, or neither")
+        return self
+
+    @property
+    def telegram_enabled(self) -> bool:
+        return self.telegram_bot_token is not None and self.telegram_chat_id is not None
+
+
+def _is_loopback_host(host: str) -> bool:
+    if host == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Load settings once and reuse them (cached for the process lifetime)."""
+    return Settings()
