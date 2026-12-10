@@ -76,7 +76,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         errors = [
             FieldError(
                 field=".".join(str(part) for part in err.get("loc", ()) if part != "body"),
-                message=str(err.get("msg", "Invalid value")),
+                message=str(err.get("msg", "Invalid value")).removeprefix("Value error, "),
             )
             for err in exc.errors()
         ]

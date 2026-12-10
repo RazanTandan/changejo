@@ -126,3 +126,25 @@ async def test_models_and_migrations_are_in_sync(tmp_path: Path) -> None:
         )
     await engine.dispose()
     assert diff == []
+
+
+async def test_foreign_keys_are_off_during_migration_and_on_afterwards(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from app.db import migrate
+
+    seen: dict[str, object] = {}
+    original = migrate._upgrade
+
+    def spy(connection: object) -> None:
+        seen["during"] = connection.exec_driver_sql("PRAGMA foreign_keys").scalar()  # type: ignore[attr-defined]
+        original(connection)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(migrate, "_upgrade", spy)
+    engine = create_engine(tmp_path / "fk.db")
+    await run_migrations(engine)
+    async with engine.connect() as conn:
+        after = (await conn.exec_driver_sql("PRAGMA foreign_keys")).scalar()
+    await engine.dispose()
+    assert seen["during"] == 0
+    assert after == 1

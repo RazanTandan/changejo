@@ -359,3 +359,52 @@ async def test_delete_removes_monitor_and_all_history(
     assert await _count(db_session, CheckRun, kept) == 3
     assert await _count(db_session, Observation, kept) == 2
     assert await _count(db_session, ChangeEvent, kept) == 1
+
+
+async def test_url_and_interval_edited_together_still_checks_immediately(
+    client: AsyncClient, db_session: AsyncSession
+) -> None:
+    created = await create(client)
+    monitor = await db_session.get(Monitor, created["id"])
+    assert monitor is not None
+    monitor.last_attempt_at = datetime.now(UTC) - timedelta(minutes=10)
+    await db_session.commit()
+
+    response = await client.patch(
+        f"/api/monitors/{created['id']}",
+        json={"url": "https://example.org/", "check_interval_seconds": 7200},
+    )
+    updated = response.json()
+    assert updated["check_interval_seconds"] == 7200
+    assert updated["url_revision"] == 2
+    # New URL -> baseline check is due now, not "last attempt + interval".
+    assert parse(updated["next_check_at"]) <= datetime.now(UTC)
+
+
+async def test_patch_rejects_explicit_null(client: AsyncClient) -> None:
+    monitor_id = (await create(client))["id"]
+    for field in ("name", "url", "check_interval_seconds"):
+        response = await client.patch(f"/api/monitors/{monitor_id}", json={field: None})
+        assert response.status_code == 422, field
+
+
+async def test_names_with_control_characters_are_rejected(client: AsyncClient) -> None:
+    for name in ("a\x00b", "line1\nline2", "tab\there", "bell\x07"):
+        response = await client.post(
+            "/api/monitors",
+            json={"name": name, "url": "https://example.com/", "check_interval_seconds": 3600},
+        )
+        assert response.status_code == 422, repr(name)
+    # Ordinary Unicode is fine.
+    assert (await create(client, name="Café – Release notes 🚀"))[
+        "name"
+    ] == "Café – Release notes 🚀"
+
+
+async def test_validation_messages_are_clean(client: AsyncClient) -> None:
+    response = await client.post(
+        "/api/monitors",
+        json={"name": "a\nb", "url": "https://example.com/", "check_interval_seconds": 3600},
+    )
+    message = response.json()["errors"][0]["message"]
+    assert message == "Name must not contain control characters such as newlines or tabs"

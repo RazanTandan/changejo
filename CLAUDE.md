@@ -14,6 +14,9 @@ starting a milestone. Build V1 only; it is the source of truth for scope and sec
 - Check interval bounds: 300 s .. 604800 s (configurable).
 - One git commit per milestone. Stop for founder approval after each milestone.
 - Founder is learning: explain concepts briefly before implementing them.
+- Dev auto-reload does not take effect when uvicorn is launched as a background
+  process on this Windows machine (no console -> reload never completes). After
+  changing backend code, restart the background server explicitly before testing live.
 
 ## Layout
 

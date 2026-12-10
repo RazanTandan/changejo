@@ -98,23 +98,28 @@ async def update_monitor(
     now = now or utcnow()
     monitor = await get_monitor(session, monitor_id)
 
+    # Validate everything before changing anything.
+    new_url = _validate_url(url, settings) if url is not None else None
+    if check_interval_seconds is not None:
+        _validate_interval(check_interval_seconds, settings)
+
     if name is not None:
         monitor.name = name
 
-    if url is not None:
-        new_url = _validate_url(url, settings)
-        if new_url != monitor.url:
-            monitor.url = new_url
-            monitor.url_revision += 1
-            monitor.last_status = MonitorStatus.PENDING
-            monitor.last_error = None
-            monitor.last_success_at = None
-            if monitor.is_active:
-                monitor.next_check_at = now
+    url_changed = new_url is not None and new_url != monitor.url
+    if new_url is not None and url_changed:
+        monitor.url = new_url
+        monitor.url_revision += 1
+        monitor.last_status = MonitorStatus.PENDING
+        monitor.last_error = None
+        monitor.last_success_at = None
+        if monitor.is_active:
+            monitor.next_check_at = now  # new baseline: check right away
 
     if check_interval_seconds is not None:
-        monitor.check_interval_seconds = _validate_interval(check_interval_seconds, settings)
-        if monitor.is_active and monitor.last_attempt_at is not None:
+        monitor.check_interval_seconds = check_interval_seconds
+        # A URL change already scheduled an immediate check; don't push it back.
+        if monitor.is_active and not url_changed and monitor.last_attempt_at is not None:
             monitor.next_check_at = max(
                 now, monitor.last_attempt_at + timedelta(seconds=check_interval_seconds)
             )

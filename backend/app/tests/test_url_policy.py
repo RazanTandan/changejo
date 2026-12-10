@@ -66,3 +66,28 @@ def test_url_length_limit() -> None:
     long_url = "https://example.com/" + "a" * 100
     with pytest.raises(InvalidUrlError, match="longer than"):
         norm(long_url, max_length=64)
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "http://2130706433/",  # decimal form of 127.0.0.1
+        "http://0x7f000001/",  # hex form
+        "http://0x7f.1/",  # mixed hex/short form
+        "http://0177.0.0.1/",  # octal-looking leading zero
+        "http://127.1/",  # shortened dotted form
+        "http://10.1/",
+    ],
+)
+def test_non_standard_ip_spellings_are_rejected(raw: str) -> None:
+    # Resolvers turn these into IP addresses (often 127.0.0.1); only the
+    # standard dotted form is accepted so the address is always visible.
+    with pytest.raises(InvalidUrlError, match="IP address"):
+        norm(raw)
+
+
+@pytest.mark.parametrize(
+    "raw", ["https://example.com/", "https://v2.example.co.uk/", "https://123.example/"]
+)
+def test_digits_inside_hostnames_are_still_fine(raw: str) -> None:
+    assert norm(raw) == raw

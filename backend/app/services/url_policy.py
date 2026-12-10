@@ -7,11 +7,13 @@ hostname and blocks private/internal addresses on every request and redirect.
 """
 
 import ipaddress
+import re
 from dataclasses import dataclass
 from urllib.parse import SplitResult, urlsplit, urlunsplit
 
 ALLOWED_SCHEMES = frozenset({"http", "https"})
 DEFAULT_PORTS = {"http": 80, "https": 443}
+_NUMERIC_LABEL = re.compile(r"\d+|0x[0-9a-f]*")
 
 
 class InvalidUrlError(ValueError):
@@ -84,6 +86,12 @@ def _normalize_host(parts: SplitResult) -> str:
         return address.compressed
 
     hostname = hostname.rstrip(".")
+    # Real top-level domains are never numeric. A numeric or hex last label
+    # means a non-standard IP spelling (e.g. 2130706433, 0x7f.1, 127.1) that
+    # resolvers silently turn into an address such as 127.0.0.1.
+    last_label = hostname.rsplit(".", 1)[-1]
+    if _NUMERIC_LABEL.fullmatch(last_label):
+        raise InvalidUrlError("IP address must be written in standard form (e.g. 93.184.215.14)")
     try:
         ascii_host = hostname.encode("idna").decode("ascii").lower()
     except UnicodeError as exc:

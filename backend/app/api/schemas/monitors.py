@@ -1,15 +1,33 @@
 """Request and response shapes for the monitor API."""
 
+import unicodedata
 from datetime import datetime
-from typing import Annotated
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    model_validator,
+)
 
 from app.db.models import NAME_MAX_LENGTH, URL_MAX_LENGTH, MonitorStatus
 
+
+def _no_control_characters(value: str) -> str:
+    # Rejects invisible characters such as NUL, newline, and tab (Unicode "Cc").
+    if any(unicodedata.category(ch) == "Cc" for ch in value):
+        raise ValueError("Name must not contain control characters such as newlines or tabs")
+    return value
+
+
 # Whitespace is trimmed before the length checks run.
 MonitorName = Annotated[
-    str, StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH)
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=NAME_MAX_LENGTH),
+    AfterValidator(_no_control_characters),
 ]
 # Detailed URL rules live in app/services/url_policy.py; this is only a size cap.
 MonitorUrl = Annotated[str, StringConstraints(min_length=1, max_length=URL_MAX_LENGTH)]
@@ -37,6 +55,14 @@ class MonitorUpdate(BaseModel):
     name: MonitorName | None = None
     url: MonitorUrl | None = None
     check_interval_seconds: IntervalSeconds | None = None
+
+    @model_validator(mode="after")
+    def _reject_explicit_null(self) -> Self:
+        # Omitting a field means "keep it"; sending null is a mistake, not a reset.
+        for field in self.model_fields_set:
+            if getattr(self, field) is None:
+                raise ValueError(f"{field} cannot be null")
+        return self
 
 
 class MonitorOut(BaseModel):
