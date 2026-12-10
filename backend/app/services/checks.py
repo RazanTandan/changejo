@@ -30,7 +30,14 @@ nothing is saved. If it was paused, the result is saved but no next check is
 scheduled.
 
 Next check: ``last_attempt_at + interval`` (never in the past), for success
-and failure alike. Failures are simply retried at the normal interval.
+and failure alike. Failures are simply retried at the normal interval. This
+also coalesces missed schedules: after downtime an overdue monitor gets one
+check, and the next one is a full interval after it (no burst of catch-up
+checks).
+
+Stopped checks: if a check is cancelled (e.g. at shutdown), its run is
+recorded as failed with code ``interrupted`` and the monitor's schedule is not
+moved, so it is retried as soon as checks run again.
 """
 
 import asyncio
@@ -119,6 +126,10 @@ class CheckRunner:
     def is_running(self, monitor_id: int) -> bool:
         return monitor_id in self._running
 
+    @property
+    def running_count(self) -> int:
+        return len(self._running)
+
     async def run_check(self, monitor_id: int) -> CheckRun:
         """Check one monitor now and return the finished CheckRun.
 
@@ -137,6 +148,26 @@ class CheckRunner:
 
     async def _run(self, monitor_id: int) -> CheckRun:
         started = await self._start(monitor_id)
+        try:
+            return await self._process(started)
+        except asyncio.CancelledError:
+            # Stopped from outside (e.g. shutdown). Record that, then let the
+            # cancellation continue. The monitor stays due and is retried.
+            await self._record_interrupted(started)
+            raise
+
+    async def _record_interrupted(self, started: _Started) -> None:
+        # Shielded so the short save completes even if cancelled again.
+        try:
+            await asyncio.shield(self._finish(started, interrupted=True))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            # Not fatal: startup recovery marks leftover "running" runs.
+            logger.warning("Could not record interrupted check %s", started.run_id)
+
+    async def _process(self, started: _Started) -> CheckRun:
+        monitor_id = started.monitor_id
         try:
             fetched = await self._fetcher.fetch(started.url)
             content = await asyncio.to_thread(
@@ -221,6 +252,7 @@ class CheckRunner:
         diff: DiffResult | None = None,
         error: tuple[str, str] | None = None,
         http_status: int | None = None,
+        interrupted: bool = False,
     ) -> CheckRun:
         async with self._sessionmaker() as session:
             await begin_write(session)
@@ -234,14 +266,22 @@ class CheckRunner:
             run.finished_at = now
             run.duration_ms = max(0, int((now - started.started_at).total_seconds() * 1000))
 
+            # In these two cases only the run is recorded: the monitor's status
+            # and schedule are left alone (they don't describe the website).
             if monitor.url_revision != started.url_revision:
-                # The result is for the old URL. Keep the run as a record of
-                # the attempt, but don't touch the monitor's (new-URL) state.
+                # The result is for the old URL; the new URL keeps its own state.
                 run.status = CheckRunStatus.FAILED
                 run.error_code = ERROR_URL_CHANGED
                 run.error_message = (
                     "The monitor's URL was changed during this check; the result was discarded"
                 )
+                await session.commit()
+                return run
+            if interrupted:
+                # next_check_at is unchanged, so the monitor is still due.
+                run.status = CheckRunStatus.FAILED
+                run.error_code = ERROR_INTERRUPTED
+                run.error_message = "The check was stopped before it finished"
                 await session.commit()
                 return run
 

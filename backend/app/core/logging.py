@@ -15,3 +15,5 @@ def configure_logging(level: str) -> None:
         datefmt="%Y-%m-%dT%H:%M:%S%z",
     )
     logging.getLogger().setLevel(level)
+    # APScheduler logs every wake-up at INFO ("Running job ..."): too noisy.
+    logging.getLogger("apscheduler").setLevel(max(logging.getLogger().level, logging.WARNING))

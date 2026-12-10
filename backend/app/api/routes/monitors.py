@@ -2,7 +2,7 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Response, status
 
-from app.api.deps import CheckRunnerDep, FetcherDep, SessionDep, SettingsDep
+from app.api.deps import CheckRunnerDep, FetcherDep, SchedulerDep, SessionDep, SettingsDep
 from app.api.routes.history import observation_summary
 from app.api.schemas.errors import ErrorResponse
 from app.api.schemas.history import ChangeSummary, CheckRunOut, ObservationSummary, Page
@@ -51,7 +51,7 @@ async def list_monitors(
 
 @router.post("", response_model=MonitorOut, status_code=status.HTTP_201_CREATED)
 async def create_monitor(
-    body: MonitorCreate, session: SessionDep, settings: SettingsDep
+    body: MonitorCreate, session: SessionDep, settings: SettingsDep, scheduler: SchedulerDep
 ) -> MonitorOut:
     """Save a monitor. Its first successful check becomes the baseline."""
     monitor = await service.create_monitor(
@@ -61,6 +61,7 @@ async def create_monitor(
         check_interval_seconds=body.check_interval_seconds,
         settings=settings,
     )
+    scheduler.wake()  # take the baseline now, not at the next poll
     return MonitorOut.model_validate(monitor)
 
 
@@ -98,7 +99,11 @@ async def get_monitor(monitor_id: MonitorId, session: SessionDep) -> MonitorOut:
 
 @router.patch("/{monitor_id}", response_model=MonitorOut)
 async def update_monitor(
-    monitor_id: MonitorId, body: MonitorUpdate, session: SessionDep, settings: SettingsDep
+    monitor_id: MonitorId,
+    body: MonitorUpdate,
+    session: SessionDep,
+    settings: SettingsDep,
+    scheduler: SchedulerDep,
 ) -> MonitorOut:
     """Edit name, interval, and/or URL. A URL change starts a new baseline."""
     monitor = await service.update_monitor(
@@ -109,6 +114,7 @@ async def update_monitor(
         check_interval_seconds=body.check_interval_seconds,
         settings=settings,
     )
+    scheduler.wake()  # a URL change makes a check due now
     return MonitorOut.model_validate(monitor)
 
 
@@ -118,8 +124,13 @@ async def pause_monitor(monitor_id: MonitorId, session: SessionDep) -> MonitorOu
 
 
 @router.post("/{monitor_id}/resume", response_model=MonitorOut)
-async def resume_monitor(monitor_id: MonitorId, session: SessionDep) -> MonitorOut:
-    return MonitorOut.model_validate(await service.resume_monitor(session, monitor_id))
+async def resume_monitor(
+    monitor_id: MonitorId, session: SessionDep, scheduler: SchedulerDep
+) -> MonitorOut:
+    """Resume checks; one runs right away."""
+    monitor = await service.resume_monitor(session, monitor_id)
+    scheduler.wake()
+    return MonitorOut.model_validate(monitor)
 
 
 @router.delete("/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)

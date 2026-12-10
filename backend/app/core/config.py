@@ -47,7 +47,12 @@ class Settings(BaseSettings):
     # --- Monitoring limits --------------------------------------------------
     min_check_interval_seconds: int = Field(default=300, ge=60)  # 5 minutes
     max_check_interval_seconds: int = Field(default=604_800, ge=60)  # 7 days
+    # Automatic checks. Off only for tests or troubleshooting.
+    scheduler_enabled: bool = True
     scheduler_poll_interval_seconds: int = Field(default=30, ge=5, le=600)
+    # On shutdown, how long running checks may finish before being stopped
+    # (stopped checks are recorded as "interrupted" and retried later).
+    shutdown_grace_seconds: float = Field(default=10.0, ge=0, le=120)
     max_concurrent_checks: int = Field(default=4, ge=1, le=32)
 
     # --- Fetcher limits ---------------------------------------------------

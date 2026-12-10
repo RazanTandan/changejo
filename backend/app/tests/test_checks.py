@@ -555,3 +555,24 @@ async def test_history_lists_do_not_load_large_text(
         changes, _ = await history_service.list_changes(session, monitor["id"], limit=10, offset=0)
         assert all("extracted_text" in inspect(r.observation).unloaded for r in rows)
         assert all("diff_text" in inspect(c).unloaded for c in changes)
+
+
+async def test_cancelled_check_is_recorded_as_interrupted_right_away(
+    app: FastAPI, client: AsyncClient, site: StubWebsite
+) -> None:
+    monitor = await create(client)
+    before = await get_json(client, f"/api/monitors/{monitor['id']}")
+    site.gate = asyncio.Event()  # the website hangs
+    runner: CheckRunner = app.state.check_runner
+    task = asyncio.create_task(runner.run_check(monitor["id"]))
+    await asyncio.wait_for(site.entered.wait(), timeout=5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    runs = (await get_json(client, f"/api/monitors/{monitor['id']}/checks"))["items"]
+    assert [(r["status"], r["error_code"]) for r in runs] == [("failed", "interrupted")]
+    after = await get_json(client, f"/api/monitors/{monitor['id']}")
+    assert after["last_status"] == "pending"  # not a website failure
+    assert after["next_check_at"] == before["next_check_at"]  # still due
+    assert not runner.is_running(monitor["id"])

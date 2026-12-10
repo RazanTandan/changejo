@@ -19,6 +19,7 @@ from app.db.session import create_engine, create_sessionmaker
 from app.services.checks import CheckRunner, recover_interrupted_runs
 from app.services.errors import ServiceError
 from app.services.safe_fetcher import SafeFetcher
+from app.services.scheduler import Scheduler
 
 logger = logging.getLogger(__name__)
 
@@ -46,10 +47,18 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
         await recover_interrupted_runs(sessionmaker)
         # One shared fetcher: its concurrency limit applies to the whole app.
         app.state.fetcher = fetcher or SafeFetcher.from_settings(settings)
-        app.state.check_runner = CheckRunner(sessionmaker, app.state.fetcher, settings)
+        runner = CheckRunner(sessionmaker, app.state.fetcher, settings)
+        app.state.check_runner = runner
+        # Automatic checks; the first look for due monitors happens right away,
+        # which also catches up on anything missed while the backend was down.
+        scheduler = Scheduler(sessionmaker, runner, settings)
+        app.state.scheduler = scheduler
+        if settings.scheduler_enabled:
+            scheduler.start()
         logger.info("Backend started")
         yield
-        # Shutdown: close database connections cleanly.
+        # Shutdown: stop checks first (they need the database), then close it.
+        await scheduler.stop()
         await engine.dispose()
         logger.info("Backend stopped")
 

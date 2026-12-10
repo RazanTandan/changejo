@@ -3,11 +3,11 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–5 complete: project skeleton, database,
+> **Status:** V1 under construction. Milestones 1–6 complete: project skeleton, database,
 > monitor API (create/list/edit/pause/resume/delete), safe page fetcher, text
-> extraction/normalization/fingerprint/diff with a preview API, and checks with saved
-> history (run on demand for now). Automatic scheduling and the dashboard UI are not
-> implemented yet.
+> extraction/normalization/fingerprint/diff with a preview API, checks with saved
+> history, and automatic scheduled checks with restart recovery. The dashboard UI is
+> not implemented yet (use the API docs).
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -110,8 +110,8 @@ The backend fetches user-supplied URLs, so it treats them as hostile:
 
 ## How a check works
 
-`POST /api/monitors/{id}/check` checks a monitor now (automatic scheduling arrives in a
-later milestone). Each check:
+Monitors are checked automatically (see "Scheduling" below);
+`POST /api/monitors/{id}/check` checks one right away. Each check:
 
 1. Records a check run (`running`), then fetches the page with no database transaction
    open, and extracts and normalizes its text.
@@ -139,6 +139,23 @@ Rules:
 History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest first;
 `limit` 1–200, `offset`), `GET /api/observations/{id}` (full saved text), and
 `GET /api/changes/{id}` (diff plus previous and current text).
+
+## Scheduling
+
+- The schedule is stored in the database (`next_check_at` on each monitor), not in
+  memory. Every `APP_SCHEDULER_POLL_INTERVAL_SECONDS` (default 30) the scheduler looks
+  for active monitors that are due and checks them, most overdue first, at most
+  `APP_MAX_CONCURRENT_CHECKS` (default 4) at a time.
+- New, resumed, and URL-changed monitors are checked right away (no wait for the poll).
+- After a restart, the first look happens immediately, so anything that became due while
+  the backend was down is checked. Missed checks are **not** replayed one by one: an
+  overdue monitor is checked once, and its next check is one interval later.
+- A failed check is retried at the monitor's normal interval (no rapid retries).
+- Stopping the backend: running checks get `APP_SHUTDOWN_GRACE_SECONDS` (default 10) to
+  finish; any still running are stopped, recorded as `interrupted`, and checked again
+  after the next start.
+- Run **one** backend process only. The scheduler is not designed for several copies.
+- `APP_SCHEDULER_ENABLED=false` turns automatic checks off (for troubleshooting).
 
 ## Database
 

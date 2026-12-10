@@ -23,6 +23,8 @@ def make_settings(tmp_path: Path, **overrides: Any) -> Settings:
         "database_path": tmp_path / "test.db",
         "min_check_interval_seconds": 300,
         "max_check_interval_seconds": 604_800,
+        # Tests run checks explicitly; scheduler tests turn this on.
+        "scheduler_enabled": False,
     }
     values.update(overrides)
     return Settings(_env_file=None, **values)
