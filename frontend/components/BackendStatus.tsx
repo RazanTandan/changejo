@@ -6,9 +6,7 @@ import { apiGet } from "@/lib/api";
 import type { HealthResponse } from "@/types/api";
 
 type State =
-  | { kind: "loading" }
-  | { kind: "ok"; status: string }
-  | { kind: "error"; message: string };
+  { kind: "loading" } | { kind: "ok"; status: string } | { kind: "error"; message: string };
 
 export function BackendStatus() {
   const [state, setState] = useState<State>({ kind: "loading" });

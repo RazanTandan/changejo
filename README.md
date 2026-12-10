@@ -58,6 +58,8 @@ uv run pytest                # tests
 # frontend
 cd frontend
 npm run lint
+npm run format:check        # Prettier
+npm test                    # Vitest (proxy tests)
 npm run typecheck
 npm run build
 ```

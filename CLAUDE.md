@@ -26,7 +26,8 @@ starting a milestone. Build V1 only; it is the source of truth for scope and sec
 
 Backend (from `backend/`): `uv run ruff check app`, `uv run ruff format --check app`,
 `uv run mypy app`, `uv run pytest`.
-Frontend (from `frontend/`): `npm run lint`, `npm run typecheck`, `npm run build`.
+Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run typecheck`,
+`npm test`, `npm run build`.
 
 ## Rules
 

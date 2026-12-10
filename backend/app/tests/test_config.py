@@ -67,3 +67,14 @@ def test_env_example_file_is_valid() -> None:
     settings = Settings(_env_file=env_example)
     assert settings.bind_host == "127.0.0.1"
     assert settings.min_check_interval_seconds == 300
+
+
+def test_relative_database_path_resolves_from_repo_root() -> None:
+    repo_root = Path(__file__).resolve().parents[3]
+    settings = make(database_path="data/custom.db")
+    assert settings.database_path == (repo_root / "data" / "custom.db").resolve()
+
+
+def test_absolute_database_path_is_kept(tmp_path: Path) -> None:
+    target = tmp_path / "x.db"
+    assert make(database_path=str(target)).database_path == target

@@ -10,7 +10,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repository-root .env (backend/app/core/config.py -> parents[3] is the repo root).
@@ -63,6 +63,13 @@ class Settings(BaseSettings):
     telegram_chat_id: str | None = None
     # Base URL used to build links in notifications, e.g. http://127.0.0.1:3000
     public_base_url: str | None = None
+
+    @field_validator("database_path")
+    @classmethod
+    def _resolve_database_path(cls, value: Path) -> Path:
+        # A relative path means "relative to the repository root", regardless of
+        # which directory the backend was started from.
+        return value if value.is_absolute() else (_REPO_ROOT / value).resolve()
 
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:

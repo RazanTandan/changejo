@@ -8,9 +8,10 @@ import logging
 
 
 def configure_logging(level: str) -> None:
+    # basicConfig only adds a handler if none exists yet, so it does not
+    # remove handlers installed by uvicorn or by the test framework.
     logging.basicConfig(
-        level=level,
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
         datefmt="%Y-%m-%dT%H:%M:%S%z",
-        force=True,
     )
+    logging.getLogger().setLevel(level)
