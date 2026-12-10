@@ -5,11 +5,13 @@
 
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 
-import { apiGet, errorMessage } from "@/lib/api";
+import { ApiError, apiGet, errorMessage } from "@/lib/api";
 
 export interface ApiData<T> {
   data: T | undefined;
   error: string | undefined;
+  /** The last request failed with HTTP 404 (the item does not exist). */
+  notFound: boolean;
   /** True only until the first response (later refreshes keep showing data). */
   loading: boolean;
   reload: () => void;
@@ -19,6 +21,7 @@ export function useApi<T>(path: string | null, options: { pollMs?: number } = {}
   const { pollMs } = options;
   const [data, setData] = useState<T>();
   const [error, setError] = useState<string>();
+  const [notFound, setNotFound] = useState(false);
   const [settledPath, setSettledPath] = useState<string | null>(null);
   const [version, setVersion] = useState(0);
   const latest = useRef(0);
@@ -32,11 +35,13 @@ export function useApi<T>(path: string | null, options: { pollMs?: number } = {}
         if (requestId !== latest.current) return; // a newer request superseded this one
         setData(value);
         setError(undefined);
+        setNotFound(false);
         setSettledPath(path);
       },
       (reason: unknown) => {
         if (controller.signal.aborted || requestId !== latest.current) return;
         setError(errorMessage(reason));
+        setNotFound(reason instanceof ApiError && reason.status === 404);
         setSettledPath(path);
       },
     );
@@ -64,6 +69,7 @@ export function useApi<T>(path: string | null, options: { pollMs?: number } = {}
   return {
     data: current ? data : undefined,
     error: current ? error : undefined,
+    notFound: current && notFound,
     loading: path !== null && !current,
     reload,
   };

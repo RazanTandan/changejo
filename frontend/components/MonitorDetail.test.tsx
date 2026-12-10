@@ -91,12 +91,38 @@ describe("MonitorDetail refresh", () => {
     let deleted = false;
     routes({
       "GET /monitors/1": () =>
-        deleted ? json({ detail: "Monitor not found", code: "not_found" }, 404) : json(monitor()),
+        deleted ? json({ detail: "Some other wording", code: "not_found" }, 404) : json(monitor()),
     });
     render(<MonitorDetail id="1" />);
     await screen.findByRole("button", { name: "Edit" });
     deleted = true;
     document.dispatchEvent(new Event("visibilitychange"));
     expect(await screen.findByText("Monitor not found")).toBeTruthy();
+  });
+});
+
+describe("MonitorDetail dialogs", () => {
+  it("gives each confirmation dialog its own accessible name", async () => {
+    routes();
+    render(<MonitorDetail id="1" />);
+    await screen.findByRole("button", { name: "Edit" });
+    const dialogs = Array.from(document.querySelectorAll("dialog"));
+    expect(dialogs).toHaveLength(2);
+    const names = dialogs.map(
+      (d) => document.getElementById(d.getAttribute("aria-labelledby") ?? "")?.textContent,
+    );
+    expect(names).toEqual(["Delete this monitor?", "Change the URL and start a new baseline?"]);
+  });
+
+  it("can be reopened after the browser closes the dialog by itself", async () => {
+    routes();
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+    const dialog = screen.getByText("Delete this monitor?").closest("dialog")!;
+    expect(dialog.open).toBe(true);
+    dialog.close(); // the browser closing it natively
+    fireEvent(dialog, new Event("close"));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    await waitFor(() => expect(dialog.open).toBe(true));
   });
 });

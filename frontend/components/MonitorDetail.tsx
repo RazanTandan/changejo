@@ -42,7 +42,7 @@ export function MonitorDetail({ id }: { id: string }) {
 
   if (!valid) return <NotFound />;
   if (monitor.loading) return <Loading label="Loading monitor…" />;
-  if (monitor.error === "Monitor not found") return <NotFound />;
+  if (monitor.notFound) return <NotFound />;
   if (!monitor.data) {
     return (
       <ErrorState

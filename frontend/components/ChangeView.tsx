@@ -27,7 +27,7 @@ export function ChangeView({ id }: { id: string }) {
   const change = useApi<ChangeDetail>(valid ? `/changes/${id}` : null);
   if (!valid) return <Missing what="Change" />;
   if (change.loading) return <Loading label="Loading change…" />;
-  if (change.error === "Change not found") return <Missing what="Change" />;
+  if (change.notFound) return <Missing what="Change" />;
   if (change.error || !change.data)
     return <ErrorState message={change.error ?? "No data"} onRetry={change.reload} />;
 
@@ -102,7 +102,7 @@ export function ObservationView({ id }: { id: string }) {
   const observation = useApi<Observation>(valid ? `/observations/${id}` : null);
   if (!valid) return <Missing what="Saved version" />;
   if (observation.loading) return <Loading label="Loading saved version…" />;
-  if (observation.error === "Observation not found") return <Missing what="Saved version" />;
+  if (observation.notFound) return <Missing what="Saved version" />;
   if (observation.error || !observation.data)
     return <ErrorState message={observation.error ?? "No data"} onRetry={observation.reload} />;
 
