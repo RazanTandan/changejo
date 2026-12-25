@@ -40,6 +40,9 @@ const securityHeaders = [
 ];
 
 const nextConfig: NextConfig = {
+  // Docker builds (see Dockerfile) produce a minimal self-contained server in
+  // .next/standalone. Normal builds stay as they are, so `next start` works.
+  output: process.env.CHANGEJO_STANDALONE === "1" ? "standalone" : undefined,
   cacheComponents: true,
   partialPrefetching: true,
   poweredByHeader: false,

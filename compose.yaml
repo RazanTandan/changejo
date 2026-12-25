@@ -1,0 +1,70 @@
+# ChangeJo with Docker Compose. See README "Run with Docker".
+#
+#   docker compose up -d --build    start (and rebuild after code changes)
+#   docker compose ps               status and health
+#   docker compose logs -f          follow the logs (Ctrl+C stops following)
+#   docker compose down             stop and remove the containers (data is kept)
+#
+# Never `docker compose down -v`: -v also deletes the data volume.
+
+name: changejo
+
+services:
+  backend:
+    build: ./backend
+    image: changejo-backend:local
+    # Settings and secrets (Telegram) come from the .env file at start-up;
+    # they are never copied into the image. The file is optional.
+    env_file:
+      - path: .env
+        required: false
+    # Fixed for the container; these win over the same names in .env (which
+    # may hold values for running ChangeJo natively).
+    environment:
+      APP_ENV: production
+      APP_DATABASE_PATH: /data/monitor.db
+      APP_BIND_HOST: 0.0.0.0
+      APP_ALLOW_NETWORK_BIND: "true"
+    volumes:
+      - changejo-data:/data
+    # No "ports:" on purpose: the backend has no login, so only the frontend
+    # (over the private network Compose creates) can reach it.
+    restart: unless-stopped
+    # Running checks get 10 s to finish and Telegram messages 5 s (see
+    # APP_SHUTDOWN_GRACE_SECONDS); allow that before Docker forces a stop.
+    stop_grace_period: 30s
+    # Hardening: read-only system files, no extra Linux privileges.
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+  frontend:
+    build: ./frontend
+    image: changejo-frontend:local
+    environment:
+      BACKEND_INTERNAL_URL: http://backend:8000
+    ports:
+      # 127.0.0.1 only: reachable from this computer, not from your network.
+      # Change the left number (e.g. CHANGEJO_PORT=3001) if 3000 is taken.
+      - "127.0.0.1:${CHANGEJO_PORT:-3000}:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+    restart: unless-stopped
+    read_only: true
+    tmpfs:
+      - /tmp
+      - /app/.next/cache:uid=1000,gid=1000
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  # The SQLite database (and backups made inside the container). Survives
+  # rebuilds, restarts and `docker compose down`.
+  changejo-data:

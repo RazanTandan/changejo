@@ -1,0 +1,11 @@
+# Keep the image small and free of secrets and local state.
+node_modules/
+.next/
+out/
+coverage/
+*.tsbuildinfo
+npm-debug.log*
+.env
+.env.*
+Dockerfile
+.dockerignore

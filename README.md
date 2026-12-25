@@ -3,11 +3,11 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–8 complete: project skeleton, database,
-> monitor API, safe page fetcher, text extraction/normalization/diff with preview,
-> checks with saved history, automatic scheduled checks with restart recovery, the
-> web dashboard, and optional Telegram notifications. Milestone 9 in progress: backup,
-> restore, and troubleshooting docs are done; Docker is next. Native-verified; Docker pending.
+> **Status:** V1 complete (Milestones 1–9): monitor API, safe page fetcher, text
+> extraction/normalization/diff with preview, checks with saved history, automatic
+> scheduled checks with restart recovery, the web dashboard, optional Telegram
+> notifications, backup/restore, and Docker Compose deployment. Verified both natively
+> and with Docker Compose.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -15,19 +15,84 @@ text changes and shows what changed.
 ## Architecture
 
 ```
-Browser â”€â”€> Next.js (127.0.0.1:3000) â”€â”€/api proxyâ”€â”€> FastAPI backend (127.0.0.1:8000) â”€â”€> SQLite
+Browser ──> Next.js (127.0.0.1:3000) ──/api proxy──> FastAPI backend (127.0.0.1:8000) ──> SQLite
 ```
 
-- `frontend/` â€” Next.js + React + TypeScript dashboard. Its `/api/*` route forwards
+- `frontend/` — Next.js + React + TypeScript dashboard. Its `/api/*` route forwards
   requests to the backend server-side; the browser never calls the backend directly.
-- `backend/` â€” FastAPI modular monolith (Python, managed with [uv](https://docs.astral.sh/uv/)).
+- `backend/` — FastAPI modular monolith (Python, managed with [uv](https://docs.astral.sh/uv/)).
 
 ## Prerequisites
 
-- Python 3.14 and uv
-- Node.js 24+ and npm
+Either of:
 
-Docker support is planned for a later milestone.
+- **Docker Desktop** (recommended for everyday use): see [Run with Docker](#run-with-docker).
+- **Python 3.14 and uv, plus Node.js 24+ and npm**: for development, see
+  [Run locally](#run-locally-development).
+
+## Run with Docker
+
+```
+Browser ──> 127.0.0.1:3000 ──> [frontend container] ──(private network)──> [backend container] ──> volume "changejo-data"
+```
+
+Start Docker Desktop, then from the project folder:
+
+```bash
+cp .env.example .env          # optional: settings such as Telegram (see below)
+docker compose up -d --build  # build the images and start (first time: a few minutes)
+docker compose ps             # both should say "(healthy)" after a few seconds
+```
+
+Open http://127.0.0.1:3000.
+
+| Task | Command |
+|------|---------|
+| Status and health | `docker compose ps` |
+| Follow the logs (Ctrl+C stops following, not the app) | `docker compose logs -f` |
+| Stop (containers are removed; **data is kept**) | `docker compose down` |
+| Start again | `docker compose up -d` |
+| Update after changing the code or pulling a new version | `docker compose up -d --build` |
+| Apply changes to `.env` | `docker compose up -d` (it recreates the backend with the new settings; `docker compose restart` does **not** re-read `.env`) |
+
+Never run `docker compose down -v`: `-v` deletes the data volume, i.e. all monitors
+and history.
+
+How it is set up (`compose.yaml`, `backend/Dockerfile`, `frontend/Dockerfile`):
+
+- **Only the dashboard is reachable, and only from this computer**: the frontend is
+  published on `127.0.0.1:3000`. The backend has no published port at all; only the
+  frontend can reach it, over a private network Docker creates. To use another port,
+  set `CHANGEJO_PORT=3001` in `.env` (and `APP_PUBLIC_BASE_URL` to match).
+- **Data** lives in the Docker volume `changejo-data` (the database at `/data/monitor.db`
+  inside the backend container). It survives restarts, rebuilds and
+  `docker compose down`.
+- **Settings and secrets** are read from `.env` when the containers start and are
+  never copied into an image. Storage location, network address and production mode
+  are fixed by `compose.yaml` and override the same names in `.env`.
+- **Health checks**: Docker asks each container regularly whether it is OK (the
+  backend's check includes the database). The frontend starts only once the backend
+  is healthy.
+- **Restart policy** `unless-stopped`: if a container crashes it is restarted, and
+  both start again when Docker Desktop starts, unless you stopped them yourself
+  (`docker compose down` or `stop`). Docker Desktop itself starts with Windows only if
+  you enabled that in its settings.
+- **Hardening**: both containers run as an ordinary user (not root), with read-only
+  system files (only the database folder and Next.js's cache are writable) and no
+  extra Linux privileges. Images contain only what is needed to run (no source code
+  for the frontend, no tests, no build tools) and use pinned versions (Python 3.14.4,
+  Node 24.12.0, uv 0.12.3).
+- **Shutdown**: `docker compose down`/`stop` gives running checks time to finish (the
+  backend stops cleanly within seconds; Docker waits up to 30 s before forcing it).
+- **Inside Docker the safe fetcher still refuses internal addresses**: the container
+  names (`backend`, `frontend`), `host.docker.internal` (your computer), Docker's
+  gateway and DNS addresses are all blocked like any other private address.
+
+The Docker version and a locally run ChangeJo (below) have **separate databases**.
+Don't run both at the same time: they would both use port 3000, and with the same
+monitors and Telegram settings you would get every alert twice. To move your data
+into Docker, make a backup with the local version and restore it into Docker (see
+[Backup and restore](#backup-and-restore)).
 
 ## Run locally (development)
 
@@ -35,12 +100,12 @@ Docker support is planned for a later milestone.
 # optional: copy and edit configuration
 cp .env.example .env
 
-# terminal 1 â€” backend on http://127.0.0.1:8000
+# terminal 1 — backend on http://127.0.0.1:8000
 cd backend
 uv sync
 uv run python -m app
 
-# terminal 2 â€” frontend on http://127.0.0.1:3000
+# terminal 2 — frontend on http://127.0.0.1:3000
 cd frontend
 npm ci
 npm run dev
@@ -299,6 +364,32 @@ the same disk as the database.
 A backup made by an older version of ChangeJo can be restored: the database is
 upgraded automatically at startup. A backup from a *newer* version is refused.
 
+**With Docker** (run from the project folder; PowerShell shown, Bash is the same):
+
+```powershell
+# make a backup inside the running container (stored in the data volume)
+docker compose exec backend python -m app.tools.backup create
+# -> /data/backups/changejo-<UTC date-time>.db; list them with:
+docker compose exec backend ls /data/backups
+
+# copy it to this computer (keep copies outside Docker too)
+docker compose cp backend:/data/backups/changejo-20261225-181850.db data/docker-backups/
+```
+
+Restore a backup file from this computer into Docker:
+
+```powershell
+docker compose stop backend
+docker compose run --rm --no-deps -v ./data/docker-backups/changejo-20261225-181850.db:/restore.db:ro backend python -m app.tools.backup restore /restore.db
+docker compose up -d
+```
+
+The same commands move a locally run ChangeJo into Docker: make a backup with the
+local version (`uv run python -m app.tools.backup create`, saved in `data/backups/`)
+and restore that file into Docker as above (`-v ./data/backups/<file>:/restore.db:ro`).
+The replaced Docker database is kept in the volume as
+`/data/monitor.db.before-restore-<date-time>`.
+
 How this was verified: `app/tests/test_backup.py` makes backups while the app is
 running and writing, restores them, and checks every monitor, check, saved version
 and change through the API; it also checks that damaged backups, a running backend
@@ -309,10 +400,13 @@ removed once to confirm a test fails without it.
 
 | Problem | What to do |
 |---------|-----------|
-| Dashboard says **"Backend unavailable"** | The backend isn't running or is still starting. Start it (`uv run python -m app` in `backend/`) and look at its terminal for errors. |
+| Dashboard says **"Backend unavailable"** | The backend isn't running or is still starting. Start it (`uv run python -m app` in `backend/`) and look at its terminal for errors. With Docker: `docker compose ps` and `docker compose logs backend`. |
+| `docker` gives **"failed to connect to the docker API"** | Docker Desktop isn't running. Start it and wait for "Engine running". |
+| `docker: command not found` right after installing Docker | Close and reopen the terminal (in VS Code: close all windows and reopen). |
+| A container stays **"(unhealthy)"** or keeps restarting | `docker compose logs backend` (or `frontend`) shows why, usually a settings error in `.env`. Fix it, then `docker compose up -d`. |
 | Backend stops at startup with a **settings error** | The message names the setting (e.g. `APP_TELEGRAM_CHAT_ID`). Fix it in `.env`. Secret values are never printed in these messages. |
 | **Port already in use** (8000 or 3000) | Another copy is still running. Close it, or find it with `netstat -ano \| findstr :8000` (Windows) and stop that process. |
-| Edited `.env` but nothing changed | The backend reads `.env` only when it starts: restart it. |
+| Edited `.env` but nothing changed | The backend reads `.env` only when it starts: restart it. With Docker use `docker compose up -d` (`restart` keeps the old settings). |
 | A monitor keeps **failing** | Open its **Check history**: the error says why (timeout, HTTP error, not HTML, blocked address). Pages that need JavaScript or a login can't be monitored (see Known limitations). |
 | A URL is **blocked** | Private, local and internal addresses are refused on purpose (see Fetch security). This can't be turned off. |
 | Telegram test: **"Unauthorized" (401)** | The bot token is wrong. Copy it again from @BotFather. |
@@ -322,8 +416,9 @@ removed once to confirm a test fails without it.
 | Restore says **"The database is in use"** | Stop the backend first, then restore. |
 | Dashboard data looks wrong after a restore | Make sure you restarted the backend. The previous database is still in `data/monitor.db.before-restore-*` if you need to go back. |
 
-The backend's terminal shows what it does (checks, failures, Telegram warnings). Set
-`APP_LOG_LEVEL=DEBUG` in `.env` for more detail.
+The backend's terminal (with Docker: `docker compose logs -f backend`) shows what it
+does (checks, failures, Telegram warnings). Set `APP_LOG_LEVEL=DEBUG` in `.env` for
+more detail.
 
 ## Code quality checks
 

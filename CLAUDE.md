@@ -5,9 +5,15 @@ starting a milestone. Build V1 only; it is the source of truth for scope and sec
 
 ## Founder decisions (beyond the handoff)
 
-- Build and verify natively first (uv + npm). Docker is not installed yet; all
-  Dockerfiles/Compose are deferred to Milestone 9. Until then, report V1 as
-  "native-verified, Docker pending".
+- Develop and verify natively (uv + npm); Docker Compose (`compose.yaml`,
+  `backend/Dockerfile`, `frontend/Dockerfile`, added in Milestone 9) is how the app
+  is deployed. After changing dependencies, Dockerfiles or settings, rebuild and check
+  it: `docker compose up -d --build`, then `docker compose ps` shows both healthy.
+  Docker Desktop is a per-user install: if `docker` isn't on the PATH in a shell, it
+  is in `%LOCALAPPDATA%\Programs\DockerDesktop\resources\bin`.
+- Docker security: only the frontend is published, on 127.0.0.1; the backend has no
+  published port. Containers run as non-root with read-only root filesystems and
+  `cap_drop: ALL`; secrets come from `.env` at runtime, never baked into images.
 - Browser talks only to Next.js; `frontend/app/api/[...path]/route.ts` proxies `/api/*`
   to the backend server-side. Backend is never browser-facing; CORS empty by default.
 - Telegram config via environment variables only (no token stored in the DB).
