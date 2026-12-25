@@ -38,6 +38,11 @@ checks).
 Stopped checks: if a check is cancelled (e.g. at shutdown), its run is
 recorded as failed with code ``interrupted`` and the monitor's schedule is not
 moved, so it is retried as soon as checks run again.
+
+Notifications: after a ``changed`` result is committed, an optional Telegram
+message is sent in a background task. It never delays the check (a slow
+Telegram can't hold up the scheduler) and its failure is only logged: the
+saved result is never touched.
 """
 
 import asyncio
@@ -64,6 +69,7 @@ from app.db.session import begin_write
 from app.services.content import PageContent, process_html
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
+from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
 logger = logging.getLogger(__name__)
@@ -116,12 +122,15 @@ class CheckRunner:
         settings: Settings,
         *,
         clock: Callable[[], datetime] = utcnow,
+        notifier: TelegramNotifier | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._fetcher = fetcher
         self._settings = settings
         self._clock = clock
+        self._notifier = notifier
         self._running: set[int] = set()
+        self._notifications: set[asyncio.Task[None]] = set()
 
     def is_running(self, monitor_id: int) -> bool:
         return monitor_id in self._running
@@ -142,9 +151,56 @@ class CheckRunner:
             raise CheckInProgressError()
         self._running.add(monitor_id)
         try:
-            return await self._run(monitor_id)
+            run = await self._run(monitor_id)
         finally:
             self._running.discard(monitor_id)
+        # The result is committed at this point; notifying can't affect it.
+        if run.status == CheckRunStatus.CHANGED and self._notifier is not None:
+            task = asyncio.create_task(self._notify_change(self._notifier, run))
+            self._notifications.add(task)
+            task.add_done_callback(self._notifications.discard)
+        return run
+
+    async def _notify_change(self, notifier: TelegramNotifier, run: CheckRun) -> None:
+        try:
+            async with self._sessionmaker() as session:
+                row = (
+                    await session.execute(
+                        select(ChangeEvent, Monitor)
+                        .join(Monitor, Monitor.id == ChangeEvent.monitor_id)
+                        .where(ChangeEvent.current_observation_id == run.observation_id)
+                    )
+                ).first()
+            if row is None:
+                return  # deleted in the meantime: nothing to tell
+            change, monitor = row
+            await notifier.send_change(
+                ChangeNotice(
+                    change_id=change.id,
+                    monitor_name=monitor.name,
+                    monitor_url=monitor.url,
+                    detected_at=change.created_at,
+                    added_lines=change.added_lines,
+                    removed_lines=change.removed_lines,
+                )
+            )
+        except NotificationError as exc:
+            logger.warning("Telegram notification for check %s failed: %s", run.id, exc.message)
+        except Exception as exc:
+            # No traceback: it could carry the Telegram address, which holds the token.
+            logger.warning(
+                "Telegram notification for check %s failed (%s)", run.id, type(exc).__name__
+            )
+
+    async def close(self, grace_seconds: float) -> None:
+        """Give pending notifications a moment to finish, then cancel them."""
+        pending = set(self._notifications)
+        if not pending:
+            return
+        _, still_running = await asyncio.wait(pending, timeout=grace_seconds)
+        for task in still_running:
+            task.cancel()
+        await asyncio.gather(*still_running, return_exceptions=True)
 
     async def _run(self, monitor_id: int) -> CheckRun:
         started = await self._start(monitor_id)

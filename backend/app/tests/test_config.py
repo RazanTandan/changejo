@@ -51,15 +51,79 @@ def test_wildcard_cors_is_rejected() -> None:
         make(cors_allowed_origins=["*"])
 
 
+TOKEN = "123456789:AAFakeTokenForTestsOnly_abcdefghijkl"
+
+
 def test_telegram_requires_both_values() -> None:
     with pytest.raises(ValidationError, match="or neither"):
-        make(telegram_bot_token="123:abc")
+        make(telegram_bot_token=TOKEN)
 
 
 def test_telegram_token_is_not_shown_in_repr() -> None:
-    settings = make(telegram_bot_token="123:secret-token", telegram_chat_id="42")
-    assert "secret-token" not in repr(settings)
+    settings = make(telegram_bot_token=TOKEN, telegram_chat_id="42")
+    assert TOKEN not in repr(settings)
+    assert "FakeToken" not in repr(settings)
     assert settings.telegram_enabled is True
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"telegram_bot_token": TOKEN},  # missing chat ID
+        {"telegram_bot_token": TOKEN, "telegram_chat_id": "not a chat"},
+        {"telegram_bot_token": TOKEN, "telegram_chat_id": "42", "max_check_interval_seconds": 1},
+        {"telegram_bot_token": TOKEN + "!", "telegram_chat_id": "42"},  # bad format
+    ],
+)
+def test_settings_errors_never_show_the_token(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError) as caught:
+        make(**overrides)
+    text = str(caught.value) + repr(caught.value)
+    assert "FakeToken" not in text
+    assert "abcdefghijkl" not in text
+
+
+@pytest.mark.parametrize("token", ["123:abc", "abc:" + "A" * 35, "123456789" + "A" * 35, " "])
+def test_malformed_or_blank_telegram_tokens(token: str) -> None:
+    if token.strip():
+        with pytest.raises(ValidationError, match="BotFather"):
+            make(telegram_bot_token=token, telegram_chat_id="42")
+    else:
+        assert make(telegram_bot_token=token).telegram_enabled is False
+
+
+@pytest.mark.parametrize("chat_id", ["123456789", "-1001234567890", "@my_channel", " 42 "])
+def test_valid_telegram_chat_ids(chat_id: str) -> None:
+    settings = make(telegram_bot_token=TOKEN, telegram_chat_id=chat_id)
+    assert settings.telegram_chat_id == chat_id.strip()
+
+
+@pytest.mark.parametrize("chat_id", ["12a", "@abc", "https://t.me/x", "42; rm"])
+def test_invalid_telegram_chat_ids(chat_id: str) -> None:
+    with pytest.raises(ValidationError, match="APP_TELEGRAM_CHAT_ID"):
+        make(telegram_bot_token=TOKEN, telegram_chat_id=chat_id)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("http://127.0.0.1:3000", "http://127.0.0.1:3000"),
+        ("http://127.0.0.1:3000/", "http://127.0.0.1:3000"),
+        ("https://monitor.home.lan/", "https://monitor.home.lan"),
+        ("", None),
+    ],
+)
+def test_public_base_url_is_normalized(value: str, expected: str | None) -> None:
+    assert make(public_base_url=value).public_base_url == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    ["ftp://x", "javascript:alert(1)", "127.0.0.1:3000", "http://u:p@host", "http://h/?a=1"],
+)
+def test_public_base_url_rejects_bad_values(value: str) -> None:
+    with pytest.raises(ValidationError, match="APP_PUBLIC_BASE_URL"):
+        make(public_base_url=value)
 
 
 def test_env_example_file_is_valid() -> None:

@@ -3,10 +3,10 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 under construction. Milestones 1–7 complete: project skeleton, database,
+> **Status:** V1 under construction. Milestones 1–8 complete: project skeleton, database,
 > monitor API, safe page fetcher, text extraction/normalization/diff with preview,
-> checks with saved history, automatic scheduled checks with restart recovery, and the
-> web dashboard. Native-verified; Docker pending.
+> checks with saved history, automatic scheduled checks with restart recovery, the
+> web dashboard, and optional Telegram notifications. Native-verified; Docker pending.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -61,10 +61,59 @@ Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/a
   **Change URL** (starts a new baseline), and **Delete** (asks for confirmation; removes
   all history). Tabs show detected **Changes**, the **Check history** (including
   errors), and **Saved versions** of the page text.
+- **Settings**: whether Telegram notifications are set up, and a button to send a
+  test message (see [Telegram notifications](#telegram-notifications-optional)).
 - **Change page**: what changed, as lines added (+) and removed (−), plus the full
   previous and current text.
 
 Page text from monitored sites is always displayed as plain text, never as HTML.
+
+## Telegram notifications (optional)
+
+When a monitored page **changes**, ChangeJo can send you a Telegram message with
+the monitor's name, its URL, when the change was detected, how many lines
+changed, and (optionally) a link to the change page. Page text is never sent.
+Baselines, unchanged checks, and failed checks send nothing.
+
+Set-up (about 5 minutes):
+
+1. **Create a bot.** In Telegram, open a chat with **@BotFather**, send
+   `/newbot`, and follow the questions. BotFather replies with a **token** like
+   `123456789:AAH...`. Treat it like a password.
+2. **Start a chat with your bot.** Open the link BotFather gave you
+   (`t.me/<your_bot>`) and press **Start** (a bot can't message you first).
+3. **Find your chat ID.** Open
+   `https://api.telegram.org/bot<TOKEN>/getUpdates` in your browser (replace
+   `<TOKEN>`). Look for `"chat":{"id":123456789` and copy the number. (If the
+   list is empty, send your bot any message and reload.) For a group, add the
+   bot to the group; group IDs are negative, like `-1001234567890`. This puts the
+   token in your browser history, so do it in your own browser only.
+4. **Configure** in the `.env` file in the project root (create it from
+   `.env.example`):
+
+   ```bash
+   APP_TELEGRAM_BOT_TOKEN=123456789:AAH...
+   APP_TELEGRAM_CHAT_ID=123456789
+   APP_PUBLIC_BASE_URL=http://127.0.0.1:3000   # optional: link in each message
+   ```
+
+5. **Restart the backend**, open **Settings** in the dashboard, and press
+   **Send test message**.
+
+Notes:
+
+- The token is read only from the environment. It is never stored in the
+  database, returned by the API, or written to logs (Telegram's address contains
+  the token, so error messages are written without it).
+- If Telegram is down or the settings are wrong, checks still work and are
+  saved normally; the failure is written to the backend log as a warning.
+  Missed messages are not re-sent.
+- Messages are sent in the background after the result is saved, so a slow
+  Telegram never delays checks.
+- The link only works on a device that can reach your dashboard (for example the
+  same computer). Telegram itself never opens it: link previews are turned off.
+- Invalid values (a malformed token or chat ID, only one of the two set) stop the
+  backend at startup with a clear message that does not include the token.
 
 ## Try the safe fetcher
 

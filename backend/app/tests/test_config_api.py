@@ -10,7 +10,7 @@ async def test_config_exposes_only_public_settings(tmp_path: Path) -> None:
     settings = make_settings(
         tmp_path,
         min_check_interval_seconds=600,
-        telegram_bot_token="123:secret-token",
+        telegram_bot_token="123456789:AAsecretTokenForTestsOnly_abcdefghij",
         telegram_chat_id="42",
     )
     app = create_app(settings)

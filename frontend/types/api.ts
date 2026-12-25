@@ -9,6 +9,12 @@ export interface HealthResponse {
   database: string;
 }
 
+export interface NotificationSettings {
+  telegram_configured: boolean;
+  /** Messages include a link to the change page (APP_PUBLIC_BASE_URL is set). */
+  change_links_enabled: boolean;
+}
+
 export interface PublicConfig {
   min_check_interval_seconds: number;
   max_check_interval_seconds: number;

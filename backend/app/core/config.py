@@ -6,9 +6,11 @@ invalid, the app refuses to start instead of running in an unsafe state.
 """
 
 import ipaddress
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal, Self
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -23,6 +25,9 @@ class Settings(BaseSettings):
         env_file=_REPO_ROOT / ".env",
         env_file_encoding="utf-8",
         extra="ignore",  # the shared .env also holds frontend variables
+        # Never print submitted values in validation errors: they may include
+        # the Telegram bot token.
+        hide_input_in_errors=True,
     )
 
     # --- General ---------------------------------------------------------
@@ -79,6 +84,48 @@ class Settings(BaseSettings):
         # which directory the backend was started from.
         return value if value.is_absolute() else (_REPO_ROOT / value).resolve()
 
+    @field_validator("telegram_bot_token")
+    @classmethod
+    def _check_telegram_token(cls, value: SecretStr | None) -> SecretStr | None:
+        token = value.get_secret_value().strip() if value is not None else ""
+        if not token:
+            return None
+        if not _TELEGRAM_TOKEN.fullmatch(token):
+            # The message must never include the value itself.
+            raise ValueError("APP_TELEGRAM_BOT_TOKEN does not look like a BotFather token")
+        return SecretStr(token)
+
+    @field_validator("telegram_chat_id")
+    @classmethod
+    def _check_telegram_chat_id(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        value = value.strip()
+        if not _TELEGRAM_CHAT_ID.fullmatch(value):
+            raise ValueError(
+                "APP_TELEGRAM_CHAT_ID must be a numeric chat ID (e.g. 123456789 or "
+                "-1001234567890) or a public @channelname"
+            )
+        return value
+
+    @field_validator("public_base_url")
+    @classmethod
+    def _check_public_base_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        parts = urlsplit(value.strip())
+        if (
+            parts.scheme not in ("http", "https")
+            or not parts.hostname
+            or parts.username is not None
+            or parts.query
+            or parts.fragment
+        ):
+            raise ValueError(
+                "APP_PUBLIC_BASE_URL must be an http(s) address such as http://127.0.0.1:3000"
+            )
+        return value.strip().rstrip("/")
+
     @model_validator(mode="after")
     def _check_consistency(self) -> Self:
         if self.max_check_interval_seconds < self.min_check_interval_seconds:
@@ -107,6 +154,11 @@ class Settings(BaseSettings):
     @property
     def telegram_enabled(self) -> bool:
         return self.telegram_bot_token is not None and self.telegram_chat_id is not None
+
+
+# BotFather tokens look like "123456789:AAH..." (digits, colon, 30+ characters).
+_TELEGRAM_TOKEN = re.compile(r"\d{3,20}:[A-Za-z0-9_-]{30,100}")
+_TELEGRAM_CHAT_ID = re.compile(r"-?\d{1,20}|@[A-Za-z][A-Za-z0-9_]{4,31}")
 
 
 def _is_loopback_host(host: str) -> bool:

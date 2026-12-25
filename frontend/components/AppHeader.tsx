@@ -9,6 +9,7 @@ export function AppHeader() {
         </Link>
         <nav aria-label="Main">
           <Link href="/">Monitors</Link>
+          <Link href="/settings">Settings</Link>
           <Link href="/monitors/new" className="button-link button-primary">
             Add monitor
           </Link>

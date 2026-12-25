@@ -40,7 +40,10 @@ Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run ty
 
 - Never claim a check passed without running it and seeing it pass.
 - Never weaken SSRF/security controls to make tests pass.
-- Only `app/services/safe_fetcher.py` may contact monitored websites. Security tests in
+- Only `app/services/safe_fetcher.py` may contact monitored websites.
+  `app/services/notifications.py` contacts only the fixed Telegram API host, and must
+  never put library exception text, tracebacks or the request URL (it contains the bot
+  token) into errors or logs; `test_notifications.py` checks this. Security tests in
   `app/tests/test_safe_fetcher.py` were mutation-checked (each control removed -> some
   test fails); keep it that way when changing the fetcher.
 - Manual fetch check: `uv run python -m app.tools.fetch <url>` (from `backend/`).

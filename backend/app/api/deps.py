@@ -8,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import Settings
 from app.db.session import get_session
 from app.services.checks import CheckRunner
+from app.services.notifications import TelegramNotifier
 from app.services.safe_fetcher import SafeFetcher
 from app.services.scheduler import Scheduler
 
@@ -27,6 +28,11 @@ def get_check_runner(request: Request) -> CheckRunner:
     return runner
 
 
+def get_notifier(request: Request) -> TelegramNotifier | None:
+    notifier: TelegramNotifier | None = request.app.state.notifier
+    return notifier
+
+
 def get_scheduler(request: Request) -> Scheduler:
     scheduler: Scheduler = request.app.state.scheduler
     return scheduler
@@ -37,3 +43,4 @@ FetcherDep = Annotated[SafeFetcher, Depends(get_fetcher)]
 SettingsDep = Annotated[Settings, Depends(get_app_settings)]
 CheckRunnerDep = Annotated[CheckRunner, Depends(get_check_runner)]
 SchedulerDep = Annotated[Scheduler, Depends(get_scheduler)]
+NotifierDep = Annotated[TelegramNotifier | None, Depends(get_notifier)]

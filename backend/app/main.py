@@ -10,7 +10,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
-from app.api.routes import config, health, history, monitors
+from app.api.routes import config, health, history, monitors, notifications
 from app.api.schemas.errors import ErrorResponse, FieldError
 from app.core.config import Settings, get_settings
 from app.core.logging import configure_logging
@@ -18,6 +18,7 @@ from app.db.migrate import run_migrations
 from app.db.session import create_engine, create_sessionmaker
 from app.services.checks import CheckRunner, recover_interrupted_runs
 from app.services.errors import ServiceError
+from app.services.notifications import TelegramNotifier
 from app.services.safe_fetcher import SafeFetcher
 from app.services.scheduler import Scheduler
 
@@ -31,8 +32,14 @@ def _error(
     return JSONResponse(status_code=status_code, content=body.model_dump(exclude_none=True))
 
 
-def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    fetcher: SafeFetcher | None = None,
+    notifier: TelegramNotifier | None = None,
+) -> FastAPI:
     settings = settings or get_settings()
+    # Optional Telegram (None when not configured; tests may pass a fake).
+    notifier = notifier or TelegramNotifier.from_settings(settings)
     configure_logging(settings.log_level)
 
     @asynccontextmanager
@@ -47,7 +54,8 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
         await recover_interrupted_runs(sessionmaker)
         # One shared fetcher: its concurrency limit applies to the whole app.
         app.state.fetcher = fetcher or SafeFetcher.from_settings(settings)
-        runner = CheckRunner(sessionmaker, app.state.fetcher, settings)
+        app.state.notifier = notifier
+        runner = CheckRunner(sessionmaker, app.state.fetcher, settings, notifier=notifier)
         app.state.check_runner = runner
         # Automatic checks; the first look for due monitors happens right away,
         # which also catches up on anything missed while the backend was down.
@@ -59,6 +67,7 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
         yield
         # Shutdown: stop checks first (they need the database), then close it.
         await scheduler.stop()
+        await runner.close(grace_seconds=min(settings.shutdown_grace_seconds, 5.0))
         await engine.dispose()
         logger.info("Backend stopped")
 
@@ -115,6 +124,7 @@ def create_app(settings: Settings | None = None, fetcher: SafeFetcher | None = N
     app.include_router(config.router, prefix="/api")
     app.include_router(monitors.router, prefix="/api")
     app.include_router(history.router, prefix="/api")
+    app.include_router(notifications.router, prefix="/api")
     return app
 
 
