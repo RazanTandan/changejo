@@ -84,7 +84,10 @@ Set-up (about 5 minutes):
    (`t.me/<your_bot>`) and press **Start** (a bot can't message you first).
 3. **Find your chat ID.** Open
    `https://api.telegram.org/bot<TOKEN>/getUpdates` in your browser (replace
-   `<TOKEN>`). Look for `"chat":{"id":123456789` and copy the number. (If the
+   `<TOKEN>`). Look for `"chat":{"id":123456789` and copy the number. Use
+   `getUpdates`, not `getMe`: `getMe` shows the *bot's own* ID, and a bot
+   can't message itself (Telegram answers "Forbidden: the bot can't send
+   messages to the bot"). (If the
    list is empty, send your bot any message and reload.) For a group, add the
    bot to the group; group IDs are negative, like `-1001234567890`. This puts the
    token in your browser history, so do it in your own browser only.

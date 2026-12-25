@@ -14,7 +14,10 @@ from app.core.config import get_settings
 def main() -> None:
     settings = get_settings()
     uvicorn.run(
-        "app.main:app",
+        # Factory: uvicorn calls create_app() at startup, so merely importing
+        # app.main (as the tests do) never reads the real .env.
+        "app.main:create_app",
+        factory=True,
         host=settings.bind_host,
         port=settings.bind_port,
         log_level=settings.log_level.lower(),

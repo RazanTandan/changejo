@@ -149,6 +149,19 @@ class Settings(BaseSettings):
             raise ValueError("APP_CORS_ALLOWED_ORIGINS must not contain '*'")
         if bool(self.telegram_bot_token) != bool(self.telegram_chat_id):
             raise ValueError("Set both APP_TELEGRAM_BOT_TOKEN and APP_TELEGRAM_CHAT_ID, or neither")
+        if (
+            self.telegram_bot_token is not None
+            and self.telegram_chat_id is not None
+            and self.telegram_chat_id == self.telegram_bot_token.get_secret_value().split(":")[0]
+        ):
+            # A common mix-up: the bot's own ID (from getMe, or the start of the
+            # token). A bot can't message itself.
+            raise ValueError(
+                "APP_TELEGRAM_CHAT_ID is your bot's own ID. Use your personal chat ID "
+                "instead: message your bot, then open "
+                "https://api.telegram.org/bot<TOKEN>/getUpdates and copy the number "
+                'after "chat":{"id":'
+            )
         return self
 
     @property

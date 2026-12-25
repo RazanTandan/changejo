@@ -126,6 +126,3 @@ def create_app(
     app.include_router(history.router, prefix="/api")
     app.include_router(notifications.router, prefix="/api")
     return app
-
-
-app = create_app()

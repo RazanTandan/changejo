@@ -51,7 +51,7 @@ def test_wildcard_cors_is_rejected() -> None:
         make(cors_allowed_origins=["*"])
 
 
-TOKEN = "123456789:AAFakeTokenForTestsOnly_abcdefghijkl"
+TOKEN = "555000111:AAFakeTokenForTestsOnly_abcdefghijkl"
 
 
 def test_telegram_requires_both_values() -> None:
@@ -142,3 +142,9 @@ def test_relative_database_path_resolves_from_repo_root() -> None:
 def test_absolute_database_path_is_kept(tmp_path: Path) -> None:
     target = tmp_path / "x.db"
     assert make(database_path=str(target)).database_path == target
+
+
+def test_chat_id_must_not_be_the_bots_own_id() -> None:
+    with pytest.raises(ValidationError, match="bot's own ID") as caught:
+        make(telegram_bot_token=TOKEN, telegram_chat_id=TOKEN.split(":")[0])
+    assert "FakeToken" not in str(caught.value)
