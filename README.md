@@ -109,7 +109,11 @@ Notes:
   saved normally; the failure is written to the backend log as a warning.
   Missed messages are not re-sent.
 - Messages are sent in the background after the result is saved, so a slow
-  Telegram never delays checks.
+  Telegram never delays checks. They go out one at a time, at least a second
+  apart (Telegram's limit per chat); if Telegram says "too many requests", the
+  message is retried once after the wait it asks for.
+- If Telegram is slow or down while many pages change, at most 20 messages wait
+  to be sent; further ones are skipped (a warning is logged for each).
 - The link only works on a device that can reach your dashboard (for example the
   same computer). Telegram itself never opens it: link previews are turned off.
 - Invalid values (a malformed token or chat ID, only one of the two set) stop the

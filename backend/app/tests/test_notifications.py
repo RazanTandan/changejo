@@ -44,6 +44,11 @@ class FakeTelegram:
         self.body: dict[str, Any] | str = {"ok": True, "result": {}}
         self.gate: asyncio.Event | None = None
         self.headers: dict[str, str] = {}
+        # One-off replies used before falling back to status/body: (status, body).
+        self.queued: list[tuple[int, dict[str, Any]]] = []
+        self.times: list[float] = []
+        self.active = 0
+        self.max_active = 0
         self.received = asyncio.Event()
         self._runner: web.AppRunner | None = None
         self.base = ""
@@ -65,9 +70,19 @@ class FakeTelegram:
     async def _handle(self, request: web.Request) -> web.StreamResponse:
         self.paths.append(request.path)
         self.messages.append(await request.json())
+        self.times.append(asyncio.get_running_loop().time())
         self.received.set()
-        if self.gate is not None:
-            await self.gate.wait()
+        self.active += 1
+        self.max_active = max(self.max_active, self.active)
+        try:
+            await asyncio.sleep(0.05)  # a little latency, so overlap would show
+            if self.gate is not None:
+                await self.gate.wait()
+        finally:
+            self.active -= 1
+        if self.queued:
+            status, body = self.queued.pop(0)
+            return web.json_response(body, status=status)
         if isinstance(self.body, str):
             return web.Response(status=self.status, text=self.body, headers=self.headers)
         return web.json_response(self.body, status=self.status, headers=self.headers)
@@ -82,7 +97,11 @@ async def telegram() -> AsyncIterator[FakeTelegram]:
 
 
 def notifier_for(
-    fake: FakeTelegram, *, base_url: str | None = None, timeout: float = 5.0
+    fake: FakeTelegram,
+    *,
+    base_url: str | None = None,
+    timeout: float = 5.0,
+    min_interval: float = 0.0,
 ) -> TelegramNotifier:
     return TelegramNotifier(
         SecretStr(TOKEN),
@@ -90,6 +109,7 @@ def notifier_for(
         public_base_url=base_url,
         api_base=fake.base,
         timeout_seconds=timeout,
+        min_interval_seconds=min_interval,
     )
 
 
@@ -209,6 +229,45 @@ async def test_slow_telegram_times_out(telegram: FakeTelegram) -> None:
         await notifier_for(telegram, timeout=0.2).send_test()
     assert caught.value.code == "telegram_timeout"
     telegram.gate.set()
+
+
+RATE_LIMITED = {
+    "ok": False,
+    "error_code": 429,
+    "description": "Too Many Requests: retry after 1",
+    "parameters": {"retry_after": 1},
+}
+
+
+async def test_rate_limit_is_retried_once_after_the_requested_wait(
+    telegram: FakeTelegram,
+) -> None:
+    telegram.queued = [(429, RATE_LIMITED)]
+    await notifier_for(telegram).send_test()  # succeeds on the second try
+    assert len(telegram.messages) == 2
+    assert telegram.times[1] - telegram.times[0] >= 0.95
+
+
+async def test_persistent_rate_limit_gives_up(telegram: FakeTelegram) -> None:
+    telegram.queued = [(429, RATE_LIMITED), (429, RATE_LIMITED)]
+    with pytest.raises(NotificationError, match="HTTP 429"):
+        await notifier_for(telegram).send_test()
+    assert len(telegram.messages) == 2  # one retry, no more
+
+
+async def test_unreasonable_retry_after_is_not_waited_for(telegram: FakeTelegram) -> None:
+    telegram.queued = [(429, {**RATE_LIMITED, "parameters": {"retry_after": 3600}})]
+    async with asyncio.timeout(2):
+        with pytest.raises(NotificationError, match="HTTP 429"):
+            await notifier_for(telegram).send_test()
+
+
+async def test_messages_are_sent_one_at_a_time_and_spaced(telegram: FakeTelegram) -> None:
+    notifier = notifier_for(telegram, min_interval=0.3)
+    await asyncio.gather(*(notifier.send_change(NOTICE) for _ in range(3)))
+    assert telegram.max_active == 1
+    gaps = [b - a for a, b in zip(telegram.times, telegram.times[1:], strict=False)]
+    assert len(gaps) == 2 and all(gap >= 0.28 for gap in gaps)
 
 
 # --- Inside real checks ----------------------------------------------------
@@ -404,3 +463,58 @@ async def test_test_message_failure_is_502_without_token(
     assert body["code"] == "telegram_rejected"
     assert "chat not found" in body["detail"]
     assert_no_secret(response.text)
+
+
+async def test_message_uses_the_url_that_was_checked(
+    tmp_path: Path, site: StubWebsite, telegram: FakeTelegram
+) -> None:
+    from sqlalchemy import select
+
+    from app.db.models import CheckRun, CheckRunStatus
+
+    app = await app_with(tmp_path, site, None)  # no automatic notifications
+    async with app.router.lifespan_context(app), await client_for(app) as client:
+        monitor = await create(client, "https://example.com/old")
+        await check(client, monitor["id"])
+        site.body = page("Version 2.0")
+        await check(client, monitor["id"])
+        # The URL is edited after the change was found, before the message goes out.
+        patched = await client.patch(
+            f"/api/monitors/{monitor['id']}", json={"url": "https://example.com/new"}
+        )
+        assert patched.status_code == 200
+        async with app.state.sessionmaker() as session:
+            run = await session.scalar(
+                select(CheckRun).where(CheckRun.status == CheckRunStatus.CHANGED)
+            )
+        assert run is not None
+        await app.state.check_runner._notify_change(notifier_for(telegram), run)
+    text = telegram.messages[0]["text"]
+    assert "https://example.com/old" in text
+    assert "https://example.com/new" not in text
+
+
+async def test_backlog_of_messages_is_capped(
+    tmp_path: Path,
+    site: StubWebsite,
+    telegram: FakeTelegram,
+    caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from app.services import checks
+
+    monkeypatch.setattr(checks, "MAX_PENDING_NOTIFICATIONS", 1)
+    telegram.gate = asyncio.Event()  # Telegram hangs: messages pile up
+    app = await app_with(tmp_path, site, notifier_for(telegram))
+    with caplog.at_level(logging.WARNING):
+        async with app.router.lifespan_context(app), await client_for(app) as client:
+            monitor = await create(client)
+            await check(client, monitor["id"])
+            for version in ("2", "3", "4"):
+                site.body = page(f"Version {version}")
+                assert (await check(client, monitor["id"]))["status"] == "changed"
+            assert len(app.state.check_runner._notifications) == 1
+            telegram.gate.set()
+            await wait_for(lambda: not app.state.check_runner._notifications)
+    assert len(telegram.messages) == 1
+    assert caplog.text.count("too many messages waiting") == 2

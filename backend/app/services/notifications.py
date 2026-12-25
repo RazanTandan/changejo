@@ -17,10 +17,17 @@ their error messages. So no library exception text, traceback or address ever
 leaves this module: errors are re-raised as ``NotificationError`` with a
 message written here, and exception chaining is cut (``from None``).
 
+Rate limits: Telegram allows about one message per second per chat and answers
+"429 Too Many Requests" (with ``retry_after``) beyond that. Several changes can
+be detected at once (e.g. catching up after a restart), so messages are sent one
+at a time, at least ``min_interval_seconds`` apart, and a 429 is retried once
+after the requested wait (if it is reasonable).
+
 This module only contacts the fixed Telegram API host. Monitored websites are
 contacted only by ``safe_fetcher``.
 """
 
+import asyncio
 import json
 import ssl
 import unicodedata
@@ -38,6 +45,8 @@ REQUEST_TIMEOUT_SECONDS = 10.0
 MAX_RESPONSE_BYTES = 64 * 1024
 NAME_MAX = 200
 URL_MAX = 500
+MIN_INTERVAL_SECONDS = 1.0
+MAX_RETRY_AFTER_SECONDS = 30.0
 TEST_MESSAGE = "ChangeJo test message: Telegram notifications are working."
 
 
@@ -83,6 +92,7 @@ class TelegramNotifier:
         api_base: str = TELEGRAM_API,  # tests point this at a local fake
         ssl_context: ssl.SSLContext | None = None,
         timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+        min_interval_seconds: float = MIN_INTERVAL_SECONDS,
     ) -> None:
         self._token = token
         self._chat_id = chat_id
@@ -90,6 +100,9 @@ class TelegramNotifier:
         self._api_base = api_base
         self._ssl_context = ssl_context or default_ssl_context()
         self._timeout = aiohttp.ClientTimeout(total=timeout_seconds)
+        self._min_interval = min_interval_seconds
+        self._lock = asyncio.Lock()  # one message at a time
+        self._last_sent: float | None = None
 
     @classmethod
     def from_settings(cls, settings: Settings) -> TelegramNotifier | None:
@@ -108,6 +121,30 @@ class TelegramNotifier:
         await self._send(TEST_MESSAGE)
 
     async def _send(self, text: str) -> None:
+        async with self._lock:
+            for attempt in (1, 2):
+                await self._wait_for_turn()
+                status, body = await self._post(text)
+                if status == 200 and _is_ok(body):
+                    return
+                wait = _retry_after(body) if status == 429 else None
+                if attempt == 1 and wait is not None and wait <= MAX_RETRY_AFTER_SECONDS:
+                    await asyncio.sleep(wait)
+                    continue
+                raise NotificationError(
+                    "telegram_rejected",
+                    f"Telegram rejected the message (HTTP {status}): {self._description(body)}",
+                )
+
+    async def _wait_for_turn(self) -> None:
+        loop = asyncio.get_running_loop()
+        if self._last_sent is not None:
+            delay = self._last_sent + self._min_interval - loop.time()
+            if delay > 0:
+                await asyncio.sleep(delay)
+        self._last_sent = loop.time()
+
+    async def _post(self, text: str) -> tuple[int, bytes]:
         url = f"{self._api_base}/bot{self._token.get_secret_value()}/sendMessage"
         payload = {
             "chat_id": self._chat_id,
@@ -132,12 +169,7 @@ class TelegramNotifier:
             raise NotificationError(
                 "telegram_unreachable", f"Could not reach Telegram ({type(exc).__name__})"
             ) from None
-        if status == 200 and _is_ok(body):
-            return
-        raise NotificationError(
-            "telegram_rejected",
-            f"Telegram rejected the message (HTTP {status}): {self._description(body)}",
-        )
+        return status, body
 
     def _description(self, body: bytes) -> str:
         """Telegram's own explanation ("Unauthorized", "chat not found"), cleaned."""
@@ -157,6 +189,18 @@ def _is_ok(body: bytes) -> bool:
     except ValueError:
         return False
     return isinstance(data, dict) and data.get("ok") is True
+
+
+def _retry_after(body: bytes) -> float | None:
+    """Seconds Telegram asks us to wait before trying again, if it said."""
+    try:
+        data = json.loads(body)
+        value = data["parameters"]["retry_after"]
+    except ValueError, KeyError, TypeError:
+        return None
+    if isinstance(value, bool) or not isinstance(value, int | float) or value < 0:
+        return None
+    return float(value)
 
 
 def _clip(text: str, limit: int) -> str:

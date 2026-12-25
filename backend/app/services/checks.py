@@ -77,6 +77,9 @@ logger = logging.getLogger(__name__)
 ERROR_URL_CHANGED = "url_changed"
 ERROR_INTERRUPTED = "interrupted"
 ERROR_INTERNAL = "internal_error"
+# Messages waiting to be sent (Telegram slow or down). Beyond this, new ones are
+# skipped: a long queue would only deliver stale news, late.
+MAX_PENDING_NOTIFICATIONS = 20
 
 
 class CheckInProgressError(ServiceError):
@@ -156,29 +159,39 @@ class CheckRunner:
             self._running.discard(monitor_id)
         # The result is committed at this point; notifying can't affect it.
         if run.status == CheckRunStatus.CHANGED and self._notifier is not None:
-            task = asyncio.create_task(self._notify_change(self._notifier, run))
-            self._notifications.add(task)
-            task.add_done_callback(self._notifications.discard)
+            self._schedule_notification(self._notifier, run)
         return run
+
+    def _schedule_notification(self, notifier: TelegramNotifier, run: CheckRun) -> None:
+        if len(self._notifications) >= MAX_PENDING_NOTIFICATIONS:
+            logger.warning(
+                "Telegram notification for check %s skipped: too many messages waiting", run.id
+            )
+            return
+        task = asyncio.create_task(self._notify_change(notifier, run))
+        self._notifications.add(task)
+        task.add_done_callback(self._notifications.discard)
 
     async def _notify_change(self, notifier: TelegramNotifier, run: CheckRun) -> None:
         try:
             async with self._sessionmaker() as session:
                 row = (
                     await session.execute(
-                        select(ChangeEvent, Monitor)
+                        select(ChangeEvent, Monitor.name, Observation.requested_url)
                         .join(Monitor, Monitor.id == ChangeEvent.monitor_id)
+                        .join(Observation, Observation.id == ChangeEvent.current_observation_id)
                         .where(ChangeEvent.current_observation_id == run.observation_id)
                     )
                 ).first()
             if row is None:
                 return  # deleted in the meantime: nothing to tell
-            change, monitor = row
+            change, monitor_name, checked_url = row
             await notifier.send_change(
                 ChangeNotice(
                     change_id=change.id,
-                    monitor_name=monitor.name,
-                    monitor_url=monitor.url,
+                    monitor_name=monitor_name,
+                    # The URL that was checked (the monitor's may have been edited since).
+                    monitor_url=checked_url,
                     detected_at=change.created_at,
                     added_lines=change.added_lines,
                     removed_lines=change.removed_lines,
