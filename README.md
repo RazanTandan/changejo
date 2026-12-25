@@ -87,8 +87,10 @@ Set-up (about 5 minutes):
    `<TOKEN>`). Look for `"chat":{"id":123456789` and copy the number. Use
    `getUpdates`, not `getMe`: `getMe` shows the *bot's own* ID, and a bot
    can't message itself (Telegram answers "Forbidden: the bot can't send
-   messages to the bot"). (If the
-   list is empty, send your bot any message and reload.) For a group, add the
+   messages to the bot"). Don't copy `update_id` or `message_id` either:
+   only the `id` inside `"chat"` works (a wrong number gets "Bad Request:
+   chat not found"). If the list is empty, send your bot any message and
+   reload. For a group, add the
    bot to the group; group IDs are negative, like `-1001234567890`. This puts the
    token in your browser history, so do it in your own browser only.
 4. **Configure** in the `.env` file in the project root (create it from
