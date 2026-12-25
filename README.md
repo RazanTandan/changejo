@@ -6,7 +6,8 @@ text changes and shows what changed.
 > **Status:** V1 under construction. Milestones 1–8 complete: project skeleton, database,
 > monitor API, safe page fetcher, text extraction/normalization/diff with preview,
 > checks with saved history, automatic scheduled checks with restart recovery, the
-> web dashboard, and optional Telegram notifications. Native-verified; Docker pending.
+> web dashboard, and optional Telegram notifications. Milestone 9 in progress: backup,
+> restore, and troubleshooting docs are done; Docker is next. Native-verified; Docker pending.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -235,14 +236,94 @@ History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest fi
 
 ## Database
 
-SQLite file at `data/monitor.db` (git-ignored). The backend applies pending schema
-migrations automatically at startup. Manual migration commands, from `backend/`:
+SQLite file at `data/monitor.db` (git-ignored; change with `APP_DATABASE_PATH`). While
+the backend runs you will also see `monitor.db-wal` and `monitor.db-shm` next to it:
+they are part of the database (recent changes are kept in the `-wal` file until SQLite
+merges them). Never delete or copy them by hand; use the backup tool below.
+
+The backend applies pending schema migrations automatically at startup. Manual
+migration commands, from `backend/`:
 
 ```bash
 uv run alembic upgrade head                          # apply migrations
 uv run alembic check                                 # models and migrations in sync?
 uv run alembic revision --autogenerate -m "message"  # create a migration after changing models
 ```
+
+## Backup and restore
+
+**What a backup contains:** every monitor and all of its history (check runs, saved
+page versions, changes and diffs). It does **not** contain your settings or secrets
+(the `.env` file, including a Telegram token): keep a copy of `.env` yourself if you
+need one.
+
+**Don't copy `monitor.db` while the backend runs.** Recent changes live in
+`monitor.db-wal`, so a plain copy can be incomplete or damaged (a test shows a
+plain copy of a running database can contain no tables at all). The backup tool
+uses SQLite's online backup instead, which is safe while the app runs.
+
+All commands run from `backend/`:
+
+```bash
+# make a backup (safe while the backend is running)
+uv run python -m app.tools.backup create
+# -> data/backups/changejo-<UTC date-time>.db, checked, with a summary such as
+#    "contains: 2 monitors, 37 check runs, 28 saved page versions, 25 changes"
+
+uv run python -m app.tools.backup create D:/somewhere/changejo.db   # or choose a file
+
+# check a backup and see what it contains (doesn't change anything)
+uv run python -m app.tools.backup verify data/backups/changejo-20261225-173903.db
+```
+
+Each backup is checked before it is kept (SQLite `integrity_check`, the ChangeJo
+tables, the schema version). An existing file is never overwritten. Backups are
+ordinary files: keep copies on another disk or computer, since `data/backups/` is on
+the same disk as the database.
+
+**Restore** (replaces all current monitors and history with the backup's):
+
+1. **Stop the backend** (Ctrl+C in its terminal). The restore refuses to run while
+   the backend has the database open.
+2. Restore:
+   ```bash
+   uv run python -m app.tools.backup restore data/backups/changejo-20261225-173903.db
+   ```
+   The backup is checked first; if it's damaged nothing changes. The current
+   database is kept as `data/monitor.db.before-restore-<date-time>` (delete it
+   yourself once you're happy).
+3. **Start the backend** again and open the dashboard: the monitors and their history
+   are those from the backup. Checks continue from there; monitors that became due in
+   the meantime are checked right away.
+
+A backup made by an older version of ChangeJo can be restored: the database is
+upgraded automatically at startup. A backup from a *newer* version is refused.
+
+How this was verified: `app/tests/test_backup.py` makes backups while the app is
+running and writing, restores them, and checks every monitor, check, saved version
+and change through the API; it also checks that damaged backups, a running backend
+and leftover `-wal` files are handled safely. Each of these safety checks was
+removed once to confirm a test fails without it.
+
+## Troubleshooting
+
+| Problem | What to do |
+|---------|-----------|
+| Dashboard says **"Backend unavailable"** | The backend isn't running or is still starting. Start it (`uv run python -m app` in `backend/`) and look at its terminal for errors. |
+| Backend stops at startup with a **settings error** | The message names the setting (e.g. `APP_TELEGRAM_CHAT_ID`). Fix it in `.env`. Secret values are never printed in these messages. |
+| **Port already in use** (8000 or 3000) | Another copy is still running. Close it, or find it with `netstat -ano \| findstr :8000` (Windows) and stop that process. |
+| Edited `.env` but nothing changed | The backend reads `.env` only when it starts: restart it. |
+| A monitor keeps **failing** | Open its **Check history**: the error says why (timeout, HTTP error, not HTML, blocked address). Pages that need JavaScript or a login can't be monitored (see Known limitations). |
+| A URL is **blocked** | Private, local and internal addresses are refused on purpose (see Fetch security). This can't be turned off. |
+| Telegram test: **"Unauthorized" (401)** | The bot token is wrong. Copy it again from @BotFather. |
+| Telegram test: **"Forbidden: the bot can't send messages to the bot" (403)** | The chat ID is the bot's own ID. Use `getUpdates` to find yours (see Telegram set-up). |
+| Telegram test: **"Bad Request: chat not found" (400)** | Wrong chat ID (often `update_id` was copied), or you haven't pressed **Start** in the bot's chat. |
+| Telegram test: **"Forbidden: bot was blocked by the user"** | Unblock the bot in Telegram and press **Start**. |
+| Restore says **"The database is in use"** | Stop the backend first, then restore. |
+| Dashboard data looks wrong after a restore | Make sure you restarted the backend. The previous database is still in `data/monitor.db.before-restore-*` if you need to go back. |
+
+The backend's terminal shows what it does (checks, failures, Telegram warnings). Set
+`APP_LOG_LEVEL=DEBUG` in `.env` for more detail.
 
 ## Code quality checks
 

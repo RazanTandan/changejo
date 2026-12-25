@@ -47,6 +47,9 @@ Frontend (from `frontend/`): `npm run lint`, `npm run format:check`, `npm run ty
   `app/tests/test_safe_fetcher.py` were mutation-checked (each control removed -> some
   test fails); keep it that way when changing the fetcher.
 - Manual fetch check: `uv run python -m app.tools.fetch <url>` (from `backend/`).
+- Backup/restore: `uv run python -m app.tools.backup create|verify|restore` (logic in
+  `app/db/backup.py`). Never back up by copying `monitor.db` (WAL). The tests in
+  `app/tests/test_backup.py` were mutation-checked; keep it that way.
 - When editing files with scripts on Windows, always read/write bytes as UTF-8 with LF;
   `test_repository_hygiene.py` enforces this.
 - Treat fetched page text as untrusted; never render it as HTML.
