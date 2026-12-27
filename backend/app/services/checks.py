@@ -75,7 +75,7 @@ from app.db.session import begin_write
 from app.services.content import PageContent
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
-from app.services.extraction_config import ExtractionConfig, needs_expression
+from app.services.extraction_config import ExtractionConfig, accepts, needs_expression
 from app.services.extraction_errors import NO_MATCHES, ExtractionError
 from app.services.extraction_runner import ExtractionRunner
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
@@ -251,7 +251,7 @@ class CheckRunner:
     async def _process(self, started: _Started) -> CheckRun:
         monitor_id = started.monitor_id
         try:
-            fetched = await self._fetcher.fetch(started.url)
+            fetched = await self._fetcher.fetch(started.url, accept=accepts(started.config.mode))
             content = await self._extraction.run(fetched.body, fetched.charset, started.config)
             if needs_expression(started.config.mode) and content.match_count == 0:
                 raise ExtractionError(NO_MATCHES, _no_matches_message(started.config))
@@ -469,6 +469,11 @@ async def _save_success(
 
 
 def _no_matches_message(config: ExtractionConfig) -> str:
+    if config.mode == ExtractionMode.JSON_PATH:
+        return (
+            "Nothing in the JSON matches the JSONPath. The response may have changed its "
+            "structure; the last saved text is kept."
+        )
     what = "CSS selector" if config.mode == ExtractionMode.HTML_CSS_SELECTOR else "XPath"
     return (
         f"Nothing on the page matches the {what}. The page may have changed its layout; "

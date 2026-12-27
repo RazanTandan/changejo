@@ -4,18 +4,23 @@
 // would compare. Page text is untrusted: shown only as React text.
 
 import { Notice, TextBlock } from "@/components/ui";
-import { describeWatch, needsExpression } from "@/lib/extraction";
+import { describeWatch, isJson, needsExpression } from "@/lib/extraction";
 import { formatCount } from "@/lib/format";
 import type { PreviewResponse } from "@/types/api";
 
 export function PreviewResult({ result }: { result: PreviewResponse }) {
   const selecting = needsExpression(result.extraction_mode);
+  const json = isJson(result.extraction_mode);
   return (
     <div className="card stack">
       <h2>Preview</h2>
       <dl className="facts">
-        <dt>Page title</dt>
-        <dd>{result.title ?? <span className="muted">(none)</span>}</dd>
+        {!json && (
+          <>
+            <dt>Page title</dt>
+            <dd>{result.title ?? <span className="muted">(none)</span>}</dd>
+          </>
+        )}
         <dt>Final URL</dt>
         <dd className="break">
           {result.final_url}
@@ -50,7 +55,7 @@ export function PreviewResult({ result }: { result: PreviewResponse }) {
       ))}
       <h3>Text that will be monitored</h3>
       {result.text ? (
-        <TextBlock text={result.text} label="Extracted page text" />
+        <TextBlock text={result.text} label={json ? "Extracted JSON" : "Extracted page text"} />
       ) : (
         <p className="muted">(no text)</p>
       )}

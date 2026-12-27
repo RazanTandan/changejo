@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from app.db.models import ExtractionMode
+from app.services import extraction_runner
 from app.services.content import process_content
 from app.services.extraction_config import FULL_PAGE, ExtractionConfig
 from app.services.extraction_errors import (
@@ -62,6 +63,16 @@ def exit_at_once(conn: Connection, *args: object) -> None:
 def answer_nonsense(conn: Connection, *args: object) -> None:
     conn.send("ready")
     conn.send(("ok", "not page content"))
+
+
+def fail_unexpectedly(conn: Connection, *args: object) -> None:
+    """The real worker, with extraction raising an unexpected error (like a bug would)."""
+
+    def broken(*_args: object, **_kwargs: object) -> None:
+        raise ValueError("secret detail from inside the parser")
+
+    extraction_runner.process_content = broken  # type: ignore[attr-defined,assignment]
+    extract_in_worker(conn, *args)  # type: ignore[arg-type]
 
 
 def start_slowly(conn: Connection, *args: object) -> None:
@@ -157,12 +168,11 @@ async def test_a_failing_worker_is_an_extraction_failure(target: Target) -> None
 async def test_unexpected_errors_in_the_worker_are_logged_without_details(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    unsupported = ExtractionConfig(ExtractionMode.JSON_PATH, "$.a")  # raises ValueError
     with caplog.at_level(logging.WARNING), pytest.raises(ExtractionError) as info:
-        await runner().run(PAGE, "utf-8", unsupported)
+        await runner(target=fail_unexpectedly).run(PAGE, "utf-8", CSS)
     assert info.value.code == EXTRACTION_FAILED
     assert "ValueError" in caplog.text
-    assert "not implemented" not in caplog.text and "not implemented" not in info.value.message
+    assert "secret detail" not in caplog.text and "secret detail" not in info.value.message
 
 
 # --- cancellation and concurrency ------------------------------------------------------

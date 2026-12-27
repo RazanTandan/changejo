@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.base import utcnow
 from app.db.models import ChangeEvent, CheckRun, Monitor, Observation
 from app.main import create_app
-from app.services.safe_fetcher import FetchError, FetchResult
+from app.services.safe_fetcher import Accept, FetchError, FetchResult
 from app.services.scheduler import Scheduler, due_monitor_ids
 from app.tests.conftest import make_settings
 from app.tests.test_checks import StubWebsite, create, get_json, page
@@ -411,7 +411,7 @@ class ChaoticWebsite(StubWebsite):
         self.active: dict[str, int] = {}
         self.overlaps: list[str] = []
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
         self.active[url] = self.active.get(url, 0) + 1
         if self.active[url] > 1:
             self.overlaps.append(url)
@@ -421,7 +421,7 @@ class ChaoticWebsite(StubWebsite):
             if roll < 0.2:
                 raise FetchError("timeout", "The website did not respond in time")
             self.body = page(f"Version {self.rng.randint(1, 3)}", url)
-            return await super().fetch(url)
+            return await super().fetch(url, accept=accept)
         finally:
             self.active[url] -= 1
 

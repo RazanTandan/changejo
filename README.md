@@ -10,9 +10,9 @@ text changes and shows what changed.
 > and with Docker Compose; the final release check (fresh install, acceptance
 > checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
 >
-> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–2:
+> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–3:
 > a monitor can watch the whole page (the default, as in V1) or only part of it, chosen
-> with a CSS selector or an XPath expression. JSON monitoring follows in milestone 3.
+> with a CSS selector or an XPath expression; or a JSON API, whole or with JSONPath.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -266,6 +266,34 @@ banner or "last updated" line elsewhere no longer counts as a change.
   a second to each check of such a monitor.
 - Changing what is watched starts a new baseline, like changing the URL.
 
+## Watching a JSON API
+
+For URLs that return JSON (for example a release or status API), choose **Whole JSON**
+or **JSON values (JSONPath)**. The same safe fetcher is used, with every check above;
+it asks for JSON and accepts only `application/json` and `application/…+json`
+responses (such as `application/ld+json`). An HTML page for a JSON monitor, or JSON
+for a page monitor, fails with `unsupported_content_type` and says which mode fits.
+
+- **Whole JSON** compares the response as data, written in a canonical form: object
+  keys sorted, two-space indentation, arrays kept in their order. Key order and
+  spacing never count as a change; a value or its type does (`1`, `"1"`, `1.0` and
+  `true` all differ). Integers are exact at any size. Non-ASCII text stays readable;
+  invisible line-breaking characters (U+2028, U+2029, C1 controls) are shown as
+  `\uXXXX` escapes.
+- **JSONPath** ([RFC 9535](https://www.rfc-editor.org/rfc/rfc9535)) compares only the
+  selected values, each written as canonical JSON and separated by a blank line.
+  Examples: `$.version`, `$.releases[0].tag_name`, `$.items[*].price`,
+  `$.items[?@.price < 10].name`, `$..price`. The functions `length()`, `count()` and
+  `value()` work; the regular-expression functions `match()` and `search()` are not
+  supported. Values of an object (`$.*`, `$..x`) come in key order. Nothing matching
+  works as for selectors: the check fails with `no_matches` and the last text is kept.
+- Refused as `invalid_json`, with the reason (and line/column for syntax errors):
+  invalid JSON or text that is not UTF-8; `NaN`/`Infinity` and numbers too large for a
+  double; an object with the same key twice (ambiguous); nesting deeper than 64 levels;
+  more than 100,000 values. The last saved text is kept.
+- JSONPath runs in the same time-limited worker as selectors, with the same match limit.
+- Only public JSON without login: ChangeJo sends no API keys, tokens or custom headers.
+
 ## Fetch security (SSRF protection)
 
 The backend fetches user-supplied URLs, so it treats them as hostile:
@@ -282,7 +310,8 @@ The backend fetches user-supplied URLs, so it treats them as hostile:
 - Redirects are never followed automatically; each one is re-validated from scratch
   (max `APP_FETCH_MAX_REDIRECTS`).
 - Limits: total time, connect/DNS time, bytes received, and bytes after decompression
-  (gzip/deflate is decompressed with a hard cap). Only HTML responses are accepted.
+  (gzip/deflate is decompressed with a hard cap). Only HTML responses are accepted
+  (JSON for JSON monitors).
 - No cookies, credentials, or proxy settings (`HTTP_PROXY` etc.) are used. Logs omit
   query strings and credentials.
 
@@ -486,7 +515,8 @@ npm run build
 ## Known limitations
 
 - Fetches pages with plain HTTP requests only. Pages that require JavaScript rendering,
-  a login, or that block automated requests cannot be monitored.
+  a login, or that block automated requests cannot be monitored. The same goes for JSON
+  APIs that need a key or token.
 - Backups are not automatic: run the backup command yourself (for example weekly) and
   keep a copy outside this computer.
 - **Change URL** on a monitor's page does not show a preview first (Add monitor does).

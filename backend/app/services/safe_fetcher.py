@@ -17,18 +17,23 @@ ourselves with a hard cap, so a small gzip "bomb" cannot exhaust memory).
 
 No cookies, credentials, proxies (HTTP_PROXY etc. are ignored), or
 caller-supplied headers are ever sent.
+
+HTML pages and JSON documents (V2) go through this same code; ``accept``
+only changes the Accept header and which content types are allowed.
 """
 
 import asyncio
 import functools
 import ipaddress
 import logging
+import re
 import socket
 import ssl
 import time
 import zlib
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Literal
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import aiohttp
@@ -44,6 +49,17 @@ logger = logging.getLogger(__name__)
 USER_AGENT = "WebpageChangeMonitor/0.1 (self-hosted page change monitor)"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
+# JSON: application/json and the structured-syntax "+json" types (RFC 6839),
+# e.g. application/ld+json or application/vnd.github+json.
+_JSON_CONTENT_TYPE = re.compile(r"application/(?:json|[a-z0-9!#$&^_.+-]+\+json)")
+ACCEPT_HEADERS = {
+    "html": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+    "json": "application/json,application/*+json;q=0.9",
+}
+
+# What the caller can process. Only the response handling differs: every
+# address, redirect, TLS and size check is the same for both.
+type Accept = Literal["html", "json"]
 _READ_CHUNK_BYTES = 64 * 1024
 
 type Resolve = Callable[[str, int], Awaitable[list[str]]]
@@ -190,13 +206,17 @@ class SafeFetcher:
             max_concurrency=settings.max_concurrent_checks,
         )
 
-    async def fetch(self, url: str) -> FetchResult:
-        """Fetch ``url`` safely. Raises ``FetchError`` on any failure."""
+    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
+        """Fetch ``url`` safely. Raises ``FetchError`` on any failure.
+
+        ``accept`` chooses the content types allowed (and the Accept header):
+        HTML pages, or JSON documents.
+        """
         async with self._semaphore:  # global concurrency limit
             started = time.monotonic()
             try:
                 async with asyncio.timeout(self._limits.total_timeout_seconds):
-                    result = await self._fetch_chain(url, started)
+                    result = await self._fetch_chain(url, started, accept)
             except FetchError as exc:
                 logger.info("Fetch failed (%s) for %s", exc.code, redact_url(url))
                 raise
@@ -222,13 +242,13 @@ class SafeFetcher:
 
     # --- one hop at a time -------------------------------------------------
 
-    async def _fetch_chain(self, url: str, started: float) -> FetchResult:
+    async def _fetch_chain(self, url: str, started: float, accept: Accept) -> FetchResult:
         current = self._validate_url(url, is_redirect=False)
         requested_url = current.url
         redirects = 0
         while True:
             addresses = await self._resolve_and_check(current)
-            outcome = await self._request(current, addresses)
+            outcome = await self._request(current, addresses, accept)
             if isinstance(outcome, str):  # a redirect Location
                 if redirects >= self._limits.max_redirects:
                     raise FetchError(
@@ -298,7 +318,7 @@ class SafeFetcher:
         return addresses
 
     async def _request(
-        self, target: ParsedUrl, addresses: list[str]
+        self, target: ParsedUrl, addresses: list[str], accept: Accept
     ) -> str | tuple[int, str | None, str | None, bytes, int]:
         connector = aiohttp.TCPConnector(
             resolver=_PinnedResolver(target.host, addresses),
@@ -314,7 +334,7 @@ class SafeFetcher:
         )
         headers = {
             "User-Agent": USER_AGENT,
-            "Accept": "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1",
+            "Accept": ACCEPT_HEADERS[accept],
             "Accept-Encoding": "gzip, deflate",
         }
         try:
@@ -336,7 +356,7 @@ class SafeFetcher:
                             "invalid_redirect", "The website sent a redirect without a target"
                         )
                     return location
-                return await self._read_response(response)
+                return await self._read_response(response, accept)
         except FetchError:
             raise
         except aiohttp.ClientConnectorCertificateError as exc:
@@ -359,7 +379,7 @@ class SafeFetcher:
             ) from exc
 
     async def _read_response(
-        self, response: aiohttp.ClientResponse
+        self, response: aiohttp.ClientResponse, accept: Accept
     ) -> tuple[int, str | None, str | None, bytes, int]:
         status = response.status
         if not 200 <= status < 300:
@@ -369,10 +389,11 @@ class SafeFetcher:
 
         raw_type = response.headers.get("Content-Type")
         content_type = raw_type.split(";", 1)[0].strip().lower() if raw_type else None
-        if content_type and content_type not in HTML_CONTENT_TYPES:
+        # No Content-Type at all is allowed, as in V1: the parser then decides.
+        if content_type and not _accepted(content_type, accept):
             raise FetchError(
                 "unsupported_content_type",
-                f"Only HTML pages can be monitored (this URL returned {content_type[:100]})",
+                _unsupported_message(content_type[:100], accept),
                 http_status=status,
             )
 
@@ -390,6 +411,28 @@ class SafeFetcher:
             decoder.feed(chunk)
         body = decoder.finish()
         return status, content_type, response.charset, body, wire_bytes
+
+
+def _accepted(content_type: str, accept: Accept) -> bool:
+    if accept == "json":
+        return _JSON_CONTENT_TYPE.fullmatch(content_type) is not None
+    return content_type in HTML_CONTENT_TYPES
+
+
+def _unsupported_message(content_type: str, accept: Accept) -> str:
+    if accept == "json":
+        if content_type in HTML_CONTENT_TYPES:
+            return (
+                f"This URL returned an HTML page ({content_type}), not JSON. "
+                "To monitor a page, choose “Whole page” or a part of the page."
+            )
+        return f"Only JSON can be monitored with this setting (this URL returned {content_type})"
+    if _JSON_CONTENT_TYPE.fullmatch(content_type):
+        return (
+            f"This URL returned JSON ({content_type}), not an HTML page. "
+            "To monitor it, choose “Whole JSON” or “JSON values (JSONPath)”."
+        )
+    return f"Only HTML pages can be monitored (this URL returned {content_type})"
 
 
 def _too_large(limit: int, status: int) -> FetchError:

@@ -24,7 +24,13 @@ from app.services import history as history_service
 from app.services.address_policy import AddressPolicy
 from app.services.checks import CheckRunner, recover_interrupted_runs
 from app.services.extraction_config import FULL_PAGE
-from app.services.safe_fetcher import FetchError, FetchLimits, FetchResult, SafeFetcher
+from app.services.safe_fetcher import (
+    Accept,
+    FetchError,
+    FetchLimits,
+    FetchResult,
+    SafeFetcher,
+)
 from app.tests.conftest import make_settings
 
 
@@ -44,9 +50,12 @@ class StubWebsite(SafeFetcher):
         self.gate: asyncio.Event | None = None
         self.entered = asyncio.Event()
         self.calls: list[str] = []
+        self.accepts: list[str] = []  # what each fetch asked for ("html" or "json")
+        self.content_type = "text/html"
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
         self.calls.append(url)
+        self.accepts.append(accept)
         self.entered.set()
         if self.gate is not None:
             await self.gate.wait()
@@ -56,7 +65,7 @@ class StubWebsite(SafeFetcher):
             requested_url=url,
             final_url=url,
             status_code=200,
-            content_type="text/html",
+            content_type=self.content_type,
             charset="utf-8",
             body=self.body,
             response_bytes=len(self.body),

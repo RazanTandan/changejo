@@ -21,6 +21,11 @@ export function needsExpression(mode: ExtractionMode): boolean {
   return EXPRESSION_MODES.has(mode);
 }
 
+/** Modes that read a JSON response instead of an HTML page. */
+export function isJson(mode: ExtractionMode): boolean {
+  return mode === "json_full" || mode === "json_path";
+}
+
 /** The name of the expression a mode uses, as shown in labels and messages. */
 export function expressionName(mode: ExtractionMode): string {
   switch (mode) {
@@ -47,6 +52,12 @@ export const EXAMPLES: Partial<Record<ExtractionMode, { expression: string; mean
       { expression: "//*[@id='price']", meaning: "the element with id “price”" },
       { expression: "count(//li)", meaning: "the number of list items" },
       { expression: "//meta[@name='version']/@content", meaning: "an attribute’s value" },
+    ],
+    json_path: [
+      { expression: "$.version", meaning: "the “version” value at the top level" },
+      { expression: "$.releases[0].tag_name", meaning: "“tag_name” of the first release" },
+      { expression: "$.items[*].price", meaning: "the price of every item" },
+      { expression: "$.items[?@.price < 10].name", meaning: "names of items cheaper than 10" },
     ],
   };
 

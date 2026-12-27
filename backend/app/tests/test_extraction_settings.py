@@ -1,8 +1,8 @@
 """V2 extraction settings: storage, validation, new baselines, upgrade from V1.
 
-The JSON modes are refused until their milestone (V2-3) adds them to
-``extraction_config.AVAILABLE_MODES``. CSS and XPath extraction themselves are
-tested in test_selection.py.
+A mode missing from ``extraction_config.AVAILABLE_MODES`` is refused (since
+V2-3 all five modes are available; the tests remove one). CSS and XPath
+extraction are tested in test_selection.py, JSON in test_json_content.py.
 """
 
 import asyncio
@@ -22,6 +22,7 @@ from app.db import migrate
 from app.db.models import ChangeEvent, ExtractionMode, Monitor, Observation
 from app.db.session import create_engine
 from app.main import create_app
+from app.services import extraction_config
 from app.services.content import process_content, process_html
 from app.services.extraction_config import FULL_PAGE, ExtractionConfig
 from app.tests.conftest import make_settings
@@ -35,7 +36,7 @@ from app.tests.test_checks import (
 )
 
 CSS = ExtractionMode.HTML_CSS_SELECTOR
-NOT_YET_AVAILABLE = [ExtractionMode.JSON_FULL, ExtractionMode.JSON_PATH]
+JSON_MODES = [ExtractionMode.JSON_FULL, ExtractionMode.JSON_PATH]
 
 
 @pytest.fixture
@@ -83,11 +84,15 @@ async def test_whole_page_can_be_chosen_explicitly(client: AsyncClient) -> None:
     assert response.json()["extraction_mode"] == "html_full_page"
 
 
-@pytest.mark.parametrize("mode", NOT_YET_AVAILABLE)
-async def test_modes_not_implemented_yet_are_refused(
-    client: AsyncClient, app: FastAPI, mode: ExtractionMode
+@pytest.mark.parametrize("mode", JSON_MODES)
+async def test_modes_not_available_in_this_version_are_refused(
+    client: AsyncClient, app: FastAPI, mode: ExtractionMode, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    response = await post_monitor(client, extraction_mode=mode.value, extraction_expression="x")
+    monkeypatch.setattr(extraction_config, "AVAILABLE_MODES", frozenset(ExtractionMode) - {mode})
+    expression = None if mode == ExtractionMode.JSON_FULL else "$.version"
+    response = await post_monitor(
+        client, extraction_mode=mode.value, extraction_expression=expression
+    )
     assert response.status_code == 422
     assert response.json()["code"] == "extraction_mode_unavailable"
     assert "not available yet" in response.json()["detail"]
@@ -157,7 +162,7 @@ async def test_refused_edit_changes_nothing(client: AsyncClient) -> None:
     await check(client, monitor["id"])
     for fields in (
         {"name": "Renamed", "extraction_expression": "main"},  # whole page: no expression
-        {"name": "Renamed", "extraction_mode": "json_path", "extraction_expression": "$.a"},
+        {"name": "Renamed", "extraction_mode": "json_path", "extraction_expression": "$["},
     ):
         response = await patch(client, monitor["id"], **fields)
         assert response.status_code == 422
@@ -291,9 +296,9 @@ async def test_text_made_with_other_settings_is_never_compared(
 # --- no silent fallback to the whole page -------------------------------------------
 
 
-@pytest.mark.parametrize("mode", NOT_YET_AVAILABLE)
-def test_unimplemented_modes_are_errors_not_the_whole_page(mode: ExtractionMode) -> None:
-    config = ExtractionConfig(mode, None if mode == ExtractionMode.JSON_FULL else "main")
+@pytest.mark.parametrize("mode", [CSS, ExtractionMode.HTML_XPATH, ExtractionMode.JSON_PATH])
+def test_settings_it_cannot_process_are_errors_not_the_whole_page(mode: ExtractionMode) -> None:
+    config = ExtractionConfig(mode, None)  # never stored: the database refuses it
     with pytest.raises(ValueError, match="not implemented"):
         process_content(page("Hello"), "utf-8", config, max_chars=1000)
 
@@ -308,17 +313,21 @@ def test_whole_page_mode_is_exactly_v1_processing() -> None:
 async def test_check_of_a_mode_this_version_cannot_process_fails_safely(
     client: AsyncClient, app: FastAPI
 ) -> None:
-    # E.g. a database restored from a newer ChangeJo: the check fails, and
-    # nothing is saved as if the whole page had been monitored.
+    # E.g. a database restored from a newer ChangeJo that allows regular
+    # expressions: the check fails, and nothing is saved as if the whole page
+    # had been monitored.
     monitor = (await post_monitor(client)).json()
     sessionmaker: async_sessionmaker[AsyncSession] = app.state.sessionmaker
     async with sessionmaker() as session:
         await session.execute(
-            text("UPDATE monitors SET extraction_mode = 'json_path', extraction_expression = '$.a'")
+            text(
+                "UPDATE monitors SET extraction_mode = 'json_path',"
+                " extraction_expression = '$[?match(@.a, \"x\")]'"
+            )
         )
         await session.commit()
     run = await check(client, monitor["id"])
-    assert run["status"] == "failed" and run["error_code"] == "extraction_failed"
+    assert run["status"] == "failed" and run["error_code"] == "invalid_expression"
     assert await count(app, Observation) == 0
 
 

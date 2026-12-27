@@ -140,8 +140,8 @@ export function AddMonitorForm() {
           aria-describedby="url-help"
         />
         <p id="url-help" className="muted small">
-          Public http(s) pages only. Pages are read as plain HTML; content that needs JavaScript or
-          a login cannot be monitored.
+          Public http(s) pages or JSON APIs only. Pages are read as plain HTML; content that needs
+          JavaScript or a login cannot be monitored.
         </p>
         {modes.length > 1 && (
           <WatchFields

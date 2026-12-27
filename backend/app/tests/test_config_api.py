@@ -24,7 +24,13 @@ async def test_config_exposes_only_public_settings(tmp_path: Path) -> None:
         "max_check_interval_seconds": 604_800,
         "scheduler_enabled": False,
         "scheduler_poll_interval_seconds": 30,
-        "extraction_modes": ["html_full_page", "html_css_selector", "html_xpath"],
+        "extraction_modes": [
+            "html_full_page",
+            "html_css_selector",
+            "html_xpath",
+            "json_full",
+            "json_path",
+        ],
         "extraction_timeout_seconds": 10.0,
         "extraction_max_matches": 1000,
     }

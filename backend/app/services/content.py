@@ -6,6 +6,10 @@ from the monitor's settings:
 
     whole page (V1):  extract_text -> normalize_text -> (bounded length) -> content_hash
     CSS / XPath:      select_* -> parts joined by a blank line -> normalize_text -> ...
+    JSON:             parse_json -> [select_json] -> canonical_json -> (bounded) -> ...
+
+JSON text is not passed through ``normalize_text``: its strings are data, and
+canonical JSON is already free of formatting noise.
 
 A selection that matches nothing gives empty text with ``match_count == 0``;
 the caller decides what that means (the preview shows it, a check fails).
@@ -17,6 +21,7 @@ from app.db.models import ExtractionMode
 from app.services.extraction import EXTRACTOR_VERSION, extract_text
 from app.services.extraction_config import ExtractionConfig
 from app.services.fingerprint import content_hash
+from app.services.json_content import canonical_json, compile_jsonpath, parse_json, select_json
 from app.services.normalization import normalize_text
 from app.services.selection import Selection, select_css, select_xpath
 
@@ -24,6 +29,8 @@ from app.services.selection import Selection, select_css, select_xpath
 # monitors of that mode start a new baseline.
 CSS_EXTRACTOR_VERSION = "css-1"
 XPATH_EXTRACTOR_VERSION = "xpath-1"
+JSON_EXTRACTOR_VERSION = "json-1"
+JSONPATH_EXTRACTOR_VERSION = "jsonpath-1"
 DEFAULT_MAX_MATCHES = 1000
 
 
@@ -62,6 +69,14 @@ def process_content(
     if config.mode == ExtractionMode.HTML_XPATH and config.expression:
         selection = select_xpath(body, charset, config.expression, max_matches=max_matches)
         return _from_selection(selection, XPATH_EXTRACTOR_VERSION, max_chars=max_chars)
+    if config.mode == ExtractionMode.JSON_FULL:
+        text = canonical_json(parse_json(body))
+        return _json_content(text, JSON_EXTRACTOR_VERSION, None, max_chars=max_chars)
+    if config.mode == ExtractionMode.JSON_PATH and config.expression:
+        query = compile_jsonpath(config.expression)  # a bad expression is reported first
+        values = select_json(parse_json(body), query, max_matches=max_matches)
+        text = "\n\n".join(canonical_json(value) for value in values)
+        return _json_content(text, JSONPATH_EXTRACTOR_VERSION, len(values), max_chars=max_chars)
     raise ValueError(f"Extraction mode {config.mode} is not implemented")
 
 
@@ -89,6 +104,25 @@ def _from_selection(selection: Selection, extractor_version: str, *, max_chars: 
         extractor_version=extractor_version,
         match_count=selection.match_count,
         max_chars=max_chars,
+    )
+
+
+def _json_content(
+    text: str, extractor_version: str, match_count: int | None, *, max_chars: int
+) -> PageContent:
+    full_length = len(text)
+    truncated = full_length > max_chars
+    if truncated:
+        text = _truncate_at_line(text, max_chars)
+    return PageContent(
+        text=text,
+        content_hash=content_hash(text),
+        title=None,
+        truncated=truncated,
+        full_length=full_length,
+        encoding="utf-8",
+        extractor_version=extractor_version,
+        match_count=match_count,
     )
 
 

@@ -13,7 +13,13 @@ from app.main import create_app
 from app.services.address_policy import AddressPolicy
 from app.services.content import process_html
 from app.services.preview import WARNING_LITTLE_TEXT
-from app.services.safe_fetcher import FetchError, FetchLimits, FetchResult, SafeFetcher
+from app.services.safe_fetcher import (
+    Accept,
+    FetchError,
+    FetchLimits,
+    FetchResult,
+    SafeFetcher,
+)
 from app.tests.conftest import make_settings
 
 
@@ -26,7 +32,7 @@ class StubFetcher(SafeFetcher):
         self.error: FetchError | None = None
         self.calls: list[str] = []
 
-    async def fetch(self, url: str) -> FetchResult:
+    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
         self.calls.append(url)
         if self.error:
             raise self.error

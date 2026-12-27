@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import { olderVersionNote } from "@/components/HistoryTabs";
-import { describeWatch, needsExpression, watchSettings } from "@/lib/extraction";
+import { describeWatch, isJson, needsExpression, watchSettings } from "@/lib/extraction";
 import { monitor } from "@/test-utils/fakeApi";
 import type { Monitor, ObservationSummary } from "@/types/api";
 
@@ -28,6 +28,24 @@ describe("extraction helpers", () => {
     expect(describeWatch("html_full_page", null)).toBe("Whole page");
     expect(describeWatch("html_css_selector", "#price")).toBe("CSS selector: #price");
     expect(describeWatch("html_xpath", "count(//li)")).toBe("XPath: count(//li)");
+    expect(describeWatch("json_full", null)).toBe("Whole JSON");
+    expect(describeWatch("json_path", "$.version")).toBe("JSONPath: $.version");
+  });
+
+  it("knows which modes read JSON", () => {
+    expect(isJson("json_full")).toBe(true);
+    expect(isJson("json_path")).toBe(true);
+    expect(isJson("html_full_page")).toBe(false);
+    expect(isJson("html_css_selector")).toBe(false);
+    expect(isJson("html_xpath")).toBe(false);
+  });
+
+  it("sends no expression for the whole JSON", () => {
+    expect(watchSettings("json_full", "$.left-over")).toEqual({ extraction_mode: "json_full" });
+    expect(watchSettings("json_path", " $.a ")).toEqual({
+      extraction_mode: "json_path",
+      extraction_expression: "$.a",
+    });
   });
 });
 

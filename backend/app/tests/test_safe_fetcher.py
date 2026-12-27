@@ -26,6 +26,7 @@ from aiohttp import web
 from app.services.address_policy import AddressPolicy
 from app.services.safe_fetcher import (
     USER_AGENT,
+    Accept,
     FetchError,
     FetchLimits,
     SafeFetcher,
@@ -599,6 +600,138 @@ async def test_non_html_content_is_rejected(servers: Servers, content_type: str)
 
     origin = await servers.start({"/": handler})
     await expect_error(make_fetcher(allow=[origin]), origin.url("/"), "unsupported_content_type")
+
+
+# --- JSON (V2): same fetcher, other content types ----------------------------------
+
+
+def serving(content_type: str, body: bytes = b'{"version": "1.2"}') -> Handler:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": content_type})
+        response.content_length = len(body)
+        await response.prepare(request)
+        await response.write(body)
+        return response
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "application/json",
+        "application/json; charset=utf-8",
+        "Application/JSON",
+        "application/ld+json",
+        "application/vnd.github+json",
+        "application/problem+json",
+    ],
+)
+async def test_json_content_types_are_accepted_for_json(
+    servers: Servers, content_type: str
+) -> None:
+    origin = await servers.start({"/": serving(content_type)})
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), accept="json")
+    assert result.body == b'{"version": "1.2"}'
+    assert result.content_type == content_type.split(";")[0].lower()
+
+
+@pytest.mark.parametrize(
+    "content_type",
+    [
+        "text/html",
+        "application/xhtml+xml",
+        "text/plain",
+        "text/json",
+        "application/javascript",
+        "application/jsonp",
+        "application/json-seq",
+        "application/x-json-stream",
+        "application/+json",
+        "application/pdf",
+    ],
+)
+async def test_other_content_types_are_rejected_for_json(
+    servers: Servers, content_type: str
+) -> None:
+    origin = await servers.start({"/": serving(content_type)})
+    with pytest.raises(FetchError) as info:
+        await make_fetcher(allow=[origin]).fetch(origin.url("/"), accept="json")
+    assert info.value.code == "unsupported_content_type"
+    if content_type in ("text/html", "application/xhtml+xml"):
+        assert "returned an HTML page" in info.value.message
+    else:
+        assert "Only JSON can be monitored" in info.value.message
+
+
+async def test_json_is_rejected_for_html_with_a_hint(servers: Servers) -> None:
+    origin = await servers.start({"/": serving("application/vnd.api+json")})
+    error = await expect_error(
+        make_fetcher(allow=[origin]), origin.url("/"), "unsupported_content_type"
+    )
+    assert "returned JSON" in error.message and "Whole JSON" in error.message
+
+
+@pytest.fixture
+async def without_content_type() -> AsyncIterator[Server]:
+    """A raw HTTP server: aiohttp's own server always adds a Content-Type."""
+    body = b'{"version": "1.2"}'
+
+    async def answer(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        await reader.readuntil(b"\r\n\r\n")
+        writer.write(
+            b"HTTP/1.1 200 OK\r\nContent-Length: %d\r\nConnection: close\r\n\r\n%s"
+            % (len(body), body)
+        )
+        await writer.drain()
+        writer.close()
+
+    server = await asyncio.start_server(answer, "127.0.0.1", 0)
+    port = server.sockets[0].getsockname()[1]
+    yield Server(port=port, base=f"http://127.0.0.1:{port}")
+    server.close()
+    await server.wait_closed()
+
+
+@pytest.mark.parametrize("accept", ["html", "json"])
+async def test_missing_content_type_is_allowed(
+    without_content_type: Server, accept: Accept
+) -> None:
+    # As in V1: the parser then decides (invalid JSON fails as invalid_json).
+    origin = without_content_type
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), accept=accept)
+    assert result.content_type is None
+    assert result.body == b'{"version": "1.2"}'
+
+
+@pytest.mark.parametrize(
+    ("accept", "header"),
+    [
+        (None, "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"),
+        ("html", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.1"),
+        ("json", "application/json,application/*+json;q=0.9"),
+    ],
+)
+async def test_accept_header_matches_what_is_monitored(
+    servers: Servers, accept: Accept | None, header: str
+) -> None:
+    origin = await servers.start({"/": serving("application/json"), "/page": html})
+    fetcher = make_fetcher(allow=[origin])
+    path = "/" if accept == "json" else "/page"
+    if accept is None:
+        await fetcher.fetch(origin.url(path))
+    else:
+        await fetcher.fetch(origin.url(path), accept=accept)
+    assert origin.hits[0].headers["Accept"] == header
+
+
+async def test_json_redirects_get_every_check_again(servers: Servers, victim: Server) -> None:
+    # The JSON path is the same code: a redirect to an internal address is blocked.
+    origin = await servers.start({"/": redirect_to(victim.url("/api"))})
+    with pytest.raises(FetchError) as info:
+        await make_fetcher(allow=[origin]).fetch(origin.url("/"), accept="json")
+    assert info.value.code == "blocked_destination"
+    assert victim.hits == []
 
 
 # --- TLS ----------------------------------------------------------------------

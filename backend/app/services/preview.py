@@ -12,7 +12,7 @@ from app.core.config import Settings
 from app.db.models import ExtractionMode
 from app.services.content import PageContent
 from app.services.errors import PageFetchError, ServiceError
-from app.services.extraction_config import ExtractionConfig, needs_expression
+from app.services.extraction_config import ExtractionConfig, accepts
 from app.services.extraction_errors import ExtractionError
 from app.services.extraction_runner import ExtractionRunner
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
@@ -43,6 +43,10 @@ WARNING_NO_MATCHES = (
     "(the browser's “View page source”), not the page after JavaScript has run, which "
     "is what the browser's inspector shows. You can still save the monitor: its checks "
     "will fail with “no matches” until the part appears."
+)
+WARNING_NO_JSON_MATCHES = (
+    "Nothing in the JSON matches this JSONPath. You can still save the monitor: its "
+    "checks will fail with “no matches” until a matching value appears."
 )
 WARNING_NO_TEXT = (
     "The selected part contains no readable text. It may be hidden, a script or style, "
@@ -84,18 +88,17 @@ async def preview_page(
 ) -> PagePreview:
     """``config`` must already be validated (``validate_config``)."""
     try:
-        result = await fetcher.fetch(url)
+        result = await fetcher.fetch(url, accept=accepts(config.mode))
     except FetchError as exc:
         raise PageFetchError(exc.code, exc.message) from exc
     try:
         content = await extraction.run(result.body, result.charset, config)
     except ExtractionError as exc:
         raise PreviewExtractionError(exc.code, exc.message) from exc
-    warnings = (
-        _selection_warnings(content, config, settings)
-        if needs_expression(config.mode)
-        else _warnings(content, settings)
-    )
+    if config.mode == ExtractionMode.HTML_FULL_PAGE:
+        warnings = _warnings(content, settings)
+    else:
+        warnings = _selection_warnings(content, config, settings)
     return PagePreview(fetch=result, config=config, content=content, warnings=warnings)
 
 
@@ -104,8 +107,11 @@ def _selection_warnings(
 ) -> list[str]:
     warnings: list[str] = []
     if content.match_count == 0:
-        what = "CSS selector" if config.mode == ExtractionMode.HTML_CSS_SELECTOR else "XPath"
-        warnings.append(WARNING_NO_MATCHES.format(what=what))
+        if config.mode == ExtractionMode.JSON_PATH:
+            warnings.append(WARNING_NO_JSON_MATCHES)
+        else:
+            what = "CSS selector" if config.mode == ExtractionMode.HTML_CSS_SELECTOR else "XPath"
+            warnings.append(WARNING_NO_MATCHES.format(what=what))
     elif not content.text:
         warnings.append(WARNING_NO_TEXT)
     if content.truncated:
