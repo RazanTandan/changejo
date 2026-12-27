@@ -3,11 +3,12 @@
 A small, single-user, self-hosted tool that monitors public webpages for meaningful
 text changes and shows what changed.
 
-> **Status:** V1 complete (Milestones 1–9): monitor API, safe page fetcher, text
+> **Status:** V1 complete (Milestones 1–10): monitor API, safe page fetcher, text
 > extraction/normalization/diff with preview, checks with saved history, automatic
 > scheduled checks with restart recovery, the web dashboard, optional Telegram
 > notifications, backup/restore, and Docker Compose deployment. Verified both natively
-> and with Docker Compose.
+> and with Docker Compose; the final release check (fresh install, acceptance
+> checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -373,6 +374,7 @@ docker compose exec backend python -m app.tools.backup create
 docker compose exec backend ls /data/backups
 
 # copy it to this computer (keep copies outside Docker too)
+New-Item -ItemType Directory -Force data/docker-backups   # Bash: mkdir -p data/docker-backups
 docker compose cp backend:/data/backups/changejo-20261225-181850.db data/docker-backups/
 ```
 
@@ -402,6 +404,7 @@ removed once to confirm a test fails without it.
 |---------|-----------|
 | Dashboard says **"Backend unavailable"** | The backend isn't running or is still starting. Start it (`uv run python -m app` in `backend/`) and look at its terminal for errors. With Docker: `docker compose ps` and `docker compose logs backend`. |
 | `docker` gives **"failed to connect to the docker API"** | Docker Desktop isn't running. Start it and wait for "Engine running". |
+| ChangeJo **didn't come back** after restarting the PC or Docker | Docker Desktop starts with Windows only if "Start Docker Desktop when you sign in" is on (Settings → General). Containers you stopped yourself (`docker compose stop`, or **Stop** in Docker Desktop's window) stay stopped until you run `docker compose up -d`. `docker compose ps -a` shows them as "Exited". |
 | `docker: command not found` right after installing Docker | Close and reopen the terminal (in VS Code: close all windows and reopen). |
 | A container stays **"(unhealthy)"** or keeps restarting | `docker compose logs backend` (or `frontend`) shows why, usually a settings error in `.env`. Fix it, then `docker compose up -d`. |
 | Backend stops at startup with a **settings error** | The message names the setting (e.g. `APP_TELEGRAM_CHAT_ID`). Fix it in `.env`. Secret values are never printed in these messages. |
@@ -443,6 +446,8 @@ npm run build
 
 - Fetches pages with plain HTTP requests only. Pages that require JavaScript rendering,
   a login, or that block automated requests cannot be monitored.
+- Backups are not automatic: run the backup command yourself (for example weekly) and
+  keep a copy outside this computer.
 - **Change URL** on a monitor's page does not show a preview first (Add monitor does).
   Its first check runs right away; if the new URL is blocked or fails, that shows in
   the monitor's status and check history.
