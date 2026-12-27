@@ -6,6 +6,7 @@ import { use } from "react";
 import { DiffView } from "@/components/DiffView";
 import { safeHref, type IdParams } from "@/components/MonitorDetail";
 import { ErrorState, Loading, Notice, TextBlock } from "@/components/ui";
+import { describeWatch } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
 import type { ChangeDetail, Observation } from "@/types/api";
@@ -122,6 +123,14 @@ export function ObservationView({ id }: { id: string }) {
         <dd>
           HTTP {o.http_status_code}, {o.content_type ?? "unknown type"}
         </dd>
+        <dt>Watched</dt>
+        <dd className="break">{describeWatch(o.extraction_mode, o.extraction_expression)}</dd>
+        {o.match_count !== null && (
+          <>
+            <dt>Matches</dt>
+            <dd>{formatCount(o.match_count)}</dd>
+          </>
+        )}
         <dt>Text</dt>
         <dd>
           {formatCount(o.text_length)} characters

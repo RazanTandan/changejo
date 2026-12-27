@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { AddMonitorForm } from "@/components/AddMonitorForm";
@@ -27,8 +27,26 @@ const PREVIEW = {
   text_preview_truncated: false,
   text_truncated_by_limit: false,
   content_hash: "abc",
+  extraction_mode: "html_full_page",
+  extraction_expression: null,
+  match_count: null,
   warnings: [],
 };
+
+const CSS_PREVIEW = {
+  ...PREVIEW,
+  text: "$10",
+  text_length: 3,
+  extraction_mode: "html_css_selector",
+  extraction_expression: "#price",
+  match_count: 1,
+};
+
+function chooseMode(label: string) {
+  const select = screen.getByLabelText("What to watch") as HTMLSelectElement;
+  const option = Array.from(select.options).find((o) => o.textContent === label);
+  fireEvent.change(select, { target: { value: option?.value } });
+}
 
 function typeUrl(value: string) {
   fireEvent.change(screen.getByLabelText("URL"), { target: { value } });
@@ -142,5 +160,90 @@ describe("AddMonitorForm errors without a matching field", () => {
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
     fireEvent.click(await screen.findByRole("button", { name: "Save monitor" }));
     expect(await screen.findByText(/URL is too long\./)).toBeTruthy();
+  });
+});
+
+describe("AddMonitorForm: watching part of a page", () => {
+  it("previews and saves a CSS selector", async () => {
+    const api = fakeApi({
+      "GET /config": () => json(CONFIG),
+      "POST /monitors/preview": () => json(CSS_PREVIEW),
+      "POST /monitors": () => json(monitor({ id: 8 }), 201),
+    });
+    render(<AddMonitorForm />);
+    typeUrl("https://example.com/news");
+    await screen.findByLabelText("What to watch");
+    chooseMode("Part of the page (CSS selector)");
+    const preview = screen.getByRole("button", { name: "Preview" }) as HTMLButtonElement;
+    expect(preview.disabled).toBe(true); // a selector is needed first
+
+    fireEvent.change(screen.getByLabelText("CSS selector"), { target: { value: "  #price " } });
+    fireEvent.click(preview);
+    expect(await screen.findByText("CSS selector: #price")).toBeTruthy();
+    expect(screen.getByText("Matches").nextElementSibling?.textContent).toBe("1");
+    const previewed = api.calls.find((c) => c.path === "/monitors/preview");
+    expect(previewed?.body).toEqual({
+      url: "https://example.com/news",
+      extraction_mode: "html_css_selector",
+      extraction_expression: "#price",
+    });
+
+    fireEvent.click(screen.getByRole("button", { name: "Save monitor" }));
+    await waitFor(() => expect(push).toHaveBeenCalledWith("/monitors/8"));
+    const saved = api.calls.find((c) => c.method === "POST" && c.path === "/monitors");
+    expect(saved?.body).toEqual({
+      url: "https://example.com/news",
+      name: "Example News",
+      check_interval_seconds: 3600,
+      extraction_mode: "html_css_selector",
+      extraction_expression: "#price",
+    });
+  });
+
+  it("asks for a new preview after the selector is edited", async () => {
+    fakeApi({
+      "GET /config": () => json(CONFIG),
+      "POST /monitors/preview": () => json(CSS_PREVIEW),
+    });
+    render(<AddMonitorForm />);
+    typeUrl("https://example.com/news");
+    await screen.findByLabelText("What to watch");
+    chooseMode("Part of the page (CSS selector)");
+    fireEvent.change(screen.getByLabelText("CSS selector"), { target: { value: "#price" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    await screen.findByRole("button", { name: "Save monitor" });
+
+    fireEvent.change(screen.getByLabelText("CSS selector"), { target: { value: "#total" } });
+    expect(screen.queryByRole("button", { name: "Save monitor" })).toBeNull();
+    expect(screen.getByText(/What to watch changed since the preview/)).toBeTruthy();
+  });
+
+  it("does not allow saving an invalid expression", async () => {
+    fakeApi({
+      "GET /config": () => json(CONFIG),
+      "POST /monitors/preview": () =>
+        json(
+          { detail: "This is not a valid XPath 1.0 expression.", code: "invalid_expression" },
+          422,
+        ),
+    });
+    render(<AddMonitorForm />);
+    typeUrl("https://example.com/news");
+    await screen.findByLabelText("What to watch");
+    chooseMode("Part of the page (XPath)");
+    fireEvent.change(screen.getByLabelText("XPath"), { target: { value: "//p[" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText(/not a valid XPath 1.0 expression/)).toBeTruthy();
+    expect(screen.queryByRole("button", { name: "Save monitor" })).toBeNull();
+  });
+
+  it("hides the choice when the backend only supports the whole page", async () => {
+    const api = fakeApi({
+      "GET /config": () => json({ ...CONFIG, extraction_modes: ["html_full_page"] }),
+    });
+    render(<AddMonitorForm />);
+    await waitFor(() => expect(api.fetch).toHaveBeenCalled());
+    await act(async () => {}); // let the config response arrive
+    expect(screen.queryByLabelText("What to watch")).toBeNull();
   });
 });

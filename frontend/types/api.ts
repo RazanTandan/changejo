@@ -20,6 +20,10 @@ export interface PublicConfig {
   max_check_interval_seconds: number;
   scheduler_enabled: boolean;
   scheduler_poll_interval_seconds: number;
+  /** Extraction modes this backend supports (V2). */
+  extraction_modes: ExtractionMode[];
+  extraction_timeout_seconds: number;
+  extraction_max_matches: number;
 }
 
 export interface FieldError {
@@ -76,6 +80,10 @@ export interface PreviewResponse {
   text_preview_truncated: boolean;
   text_truncated_by_limit: boolean;
   content_hash: string;
+  extraction_mode: ExtractionMode;
+  extraction_expression: string | null;
+  /** Elements/values matched (0 is shown with a warning); null for the whole page. */
+  match_count: number | null;
   warnings: string[];
 }
 

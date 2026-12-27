@@ -1,13 +1,20 @@
-"""Preview: fetch a URL and show the text a monitor would track. Saves nothing."""
+"""Preview: fetch a URL and show the text a monitor would track. Saves nothing.
 
-import asyncio
+Unlike a check, a selector that matches nothing is not an error here: the
+preview shows "0 matches" with an explanation, and saving is still allowed
+(the part may appear later).
+"""
+
 import re
 from dataclasses import dataclass
 
 from app.core.config import Settings
-from app.services.content import PageContent, process_content
-from app.services.errors import PageFetchError
-from app.services.extraction_config import FULL_PAGE
+from app.db.models import ExtractionMode
+from app.services.content import PageContent
+from app.services.errors import PageFetchError, ServiceError
+from app.services.extraction_config import ExtractionConfig, needs_expression
+from app.services.extraction_errors import ExtractionError
+from app.services.extraction_runner import ExtractionRunner
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
 _NEEDS_JAVASCRIPT = re.compile(
@@ -31,34 +38,79 @@ WARNING_LITTLE_TEXT = (
     "browser, it probably loads its content with JavaScript, which this tool does "
     "not run; that content will not be monitored."
 )
+WARNING_NO_MATCHES = (
+    "Nothing on the page matches this {what}. Selectors see the HTML the server sends "
+    "(the browser's “View page source”), not the page after JavaScript has run, which "
+    "is what the browser's inspector shows. You can still save the monitor: its checks "
+    "will fail with “no matches” until the part appears."
+)
+WARNING_NO_TEXT = (
+    "The selected part contains no readable text. It may be hidden, a script or style, "
+    "or filled in later by JavaScript, which this tool does not run."
+)
 WARNING_TRUNCATED = (
     "The page has more text than the configured limit ({limit} characters). "
     "Only the first part is monitored; changes after it will not be detected."
 )
 
 
+class PreviewExtractionError(ServiceError):
+    """The page was fetched but the expression could not be applied to it
+    (invalid when run, too many matches, too slow). ``code`` is the extraction
+    error code."""
+
+    status_code = 422
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class PagePreview:
     fetch: FetchResult
+    config: ExtractionConfig
     content: PageContent
     warnings: list[str]
 
 
-async def preview_page(url: str, *, fetcher: SafeFetcher, settings: Settings) -> PagePreview:
+async def preview_page(
+    url: str,
+    config: ExtractionConfig,
+    *,
+    fetcher: SafeFetcher,
+    extraction: ExtractionRunner,
+    settings: Settings,
+) -> PagePreview:
+    """``config`` must already be validated (``validate_config``)."""
     try:
         result = await fetcher.fetch(url)
     except FetchError as exc:
         raise PageFetchError(exc.code, exc.message) from exc
-
-    # HTML parsing is CPU work; run it off the event loop so the API stays responsive.
-    content = await asyncio.to_thread(
-        process_content,
-        result.body,
-        result.charset,
-        FULL_PAGE,
-        max_chars=settings.max_extracted_text_chars,
+    try:
+        content = await extraction.run(result.body, result.charset, config)
+    except ExtractionError as exc:
+        raise PreviewExtractionError(exc.code, exc.message) from exc
+    warnings = (
+        _selection_warnings(content, config, settings)
+        if needs_expression(config.mode)
+        else _warnings(content, settings)
     )
-    return PagePreview(fetch=result, content=content, warnings=_warnings(content, settings))
+    return PagePreview(fetch=result, config=config, content=content, warnings=warnings)
+
+
+def _selection_warnings(
+    content: PageContent, config: ExtractionConfig, settings: Settings
+) -> list[str]:
+    warnings: list[str] = []
+    if content.match_count == 0:
+        what = "CSS selector" if config.mode == ExtractionMode.HTML_CSS_SELECTOR else "XPath"
+        warnings.append(WARNING_NO_MATCHES.format(what=what))
+    elif not content.text:
+        warnings.append(WARNING_NO_TEXT)
+    if content.truncated:
+        warnings.append(WARNING_TRUNCATED.format(limit=settings.max_extracted_text_chars))
+    return warnings
 
 
 def _warnings(content: PageContent, settings: Settings) -> list[str]:

@@ -18,6 +18,7 @@ from app.db.migrate import run_migrations
 from app.db.session import create_engine, create_sessionmaker
 from app.services.checks import CheckRunner, recover_interrupted_runs
 from app.services.errors import ServiceError
+from app.services.extraction_runner import ExtractionRunner
 from app.services.notifications import TelegramNotifier
 from app.services.safe_fetcher import SafeFetcher
 from app.services.scheduler import Scheduler
@@ -36,6 +37,7 @@ def create_app(
     settings: Settings | None = None,
     fetcher: SafeFetcher | None = None,
     notifier: TelegramNotifier | None = None,
+    extraction: ExtractionRunner | None = None,
 ) -> FastAPI:
     settings = settings or get_settings()
     # Optional Telegram (None when not configured; tests may pass a fake).
@@ -55,7 +57,15 @@ def create_app(
         # One shared fetcher: its concurrency limit applies to the whole app.
         app.state.fetcher = fetcher or SafeFetcher.from_settings(settings)
         app.state.notifier = notifier
-        runner = CheckRunner(sessionmaker, app.state.fetcher, settings, notifier=notifier)
+        # One shared extraction runner: its worker limit covers checks and previews.
+        app.state.extraction = extraction or ExtractionRunner.from_settings(settings)
+        runner = CheckRunner(
+            sessionmaker,
+            app.state.fetcher,
+            settings,
+            notifier=notifier,
+            extraction=app.state.extraction,
+        )
         app.state.check_runner = runner
         # Automatic checks; the first look for due monitors happens right away,
         # which also catches up on anything missed while the backend was down.

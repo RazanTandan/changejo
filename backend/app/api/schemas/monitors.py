@@ -97,6 +97,8 @@ class PreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     url: MonitorUrl
+    extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
+    extraction_expression: ExtractionExpression | None = None
 
 
 class PreviewResponse(BaseModel):
@@ -115,6 +117,11 @@ class PreviewResponse(BaseModel):
     text_preview_truncated: bool
     text_truncated_by_limit: bool
     content_hash: str
+    extraction_mode: ExtractionMode
+    extraction_expression: str | None
+    # Elements/values the expression matched (0 is allowed here, with a
+    # warning); None for the whole page.
+    match_count: int | None
     warnings: list[str]
 
 

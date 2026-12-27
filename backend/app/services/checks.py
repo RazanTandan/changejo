@@ -16,7 +16,11 @@ A check goes through these steps:
    monitor's status and next check time.
 
 A failed fetch records a failed run and the error. It never creates,
-replaces, or deletes an observation, so the last good text is kept.
+replaces, or deletes an observation, so the last good text is kept. The same
+holds when a CSS selector or XPath matches nothing (``no_matches``): a
+redesigned page must not look like "everything was removed", and the monitor
+never falls back to the whole page. Expression modes are extracted in a
+time-limited worker process (``extraction_runner.py``).
 
 Overlap: a monitor can only have one check at a time. ``CheckRunner`` keeps
 the IDs of monitors being checked in memory. That is enough because V1 runs a
@@ -62,15 +66,18 @@ from app.db.models import (
     ChangeEvent,
     CheckRun,
     CheckRunStatus,
+    ExtractionMode,
     Monitor,
     MonitorStatus,
     Observation,
 )
 from app.db.session import begin_write
-from app.services.content import PageContent, process_content
+from app.services.content import PageContent
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
-from app.services.extraction_config import ExtractionConfig
+from app.services.extraction_config import ExtractionConfig, needs_expression
+from app.services.extraction_errors import NO_MATCHES, ExtractionError
+from app.services.extraction_runner import ExtractionRunner
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
@@ -130,10 +137,12 @@ class CheckRunner:
         *,
         clock: Callable[[], datetime] = utcnow,
         notifier: TelegramNotifier | None = None,
+        extraction: ExtractionRunner | None = None,
     ) -> None:
         self._sessionmaker = sessionmaker
         self._fetcher = fetcher
         self._settings = settings
+        self._extraction = extraction or ExtractionRunner.from_settings(settings)
         self._clock = clock
         self._notifier = notifier
         self._running: set[int] = set()
@@ -243,13 +252,9 @@ class CheckRunner:
         monitor_id = started.monitor_id
         try:
             fetched = await self._fetcher.fetch(started.url)
-            content = await asyncio.to_thread(
-                process_content,
-                fetched.body,
-                fetched.charset,
-                started.config,
-                max_chars=self._settings.max_extracted_text_chars,
-            )
+            content = await self._extraction.run(fetched.body, fetched.charset, started.config)
+            if needs_expression(started.config.mode) and content.match_count == 0:
+                raise ExtractionError(NO_MATCHES, _no_matches_message(started.config))
             previous = await self._latest_observation(started)
             diff = None
             if (
@@ -264,6 +269,10 @@ class CheckRunner:
         except FetchError as exc:
             return await self._finish(
                 started, error=(exc.code, exc.message), http_status=exc.http_status
+            )
+        except ExtractionError as exc:
+            return await self._finish(
+                started, error=(exc.code, exc.message), http_status=fetched.status_code
             )
         except Exception:
             # Never leave a run stuck in "running" because of a bug; the
@@ -457,6 +466,14 @@ async def _save_success(
         # would differ even though the page did not): this is the new baseline.
         run.status = CheckRunStatus.BASELINE
         monitor.last_status = MonitorStatus.UNCHANGED
+
+
+def _no_matches_message(config: ExtractionConfig) -> str:
+    what = "CSS selector" if config.mode == ExtractionMode.HTML_CSS_SELECTOR else "XPath"
+    return (
+        f"Nothing on the page matches the {what}. The page may have changed its layout; "
+        "the last saved text is kept."
+    )
 
 
 def _comparable(previous: _Previous, content: PageContent, config: ExtractionConfig) -> bool:

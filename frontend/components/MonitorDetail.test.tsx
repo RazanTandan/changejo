@@ -107,11 +107,15 @@ describe("MonitorDetail dialogs", () => {
     render(<MonitorDetail id="1" />);
     await screen.findByRole("button", { name: "Edit" });
     const dialogs = Array.from(document.querySelectorAll("dialog"));
-    expect(dialogs).toHaveLength(2);
+    expect(dialogs).toHaveLength(3);
     const names = dialogs.map(
       (d) => document.getElementById(d.getAttribute("aria-labelledby") ?? "")?.textContent,
     );
-    expect(names).toEqual(["Delete this monitor?", "Change the URL and start a new baseline?"]);
+    expect(names).toEqual([
+      "Delete this monitor?",
+      "Change the URL and start a new baseline?",
+      "Watch something else and start a new baseline?",
+    ]);
   });
 
   it("can be reopened after the browser closes the dialog by itself", async () => {
@@ -124,5 +128,94 @@ describe("MonitorDetail dialogs", () => {
     fireEvent(dialog, new Event("close"));
     fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     await waitFor(() => expect(dialog.open).toBe(true));
+  });
+});
+
+describe("MonitorDetail: what is watched", () => {
+  const cssMonitor = monitor({
+    extraction_mode: "html_css_selector",
+    extraction_expression: "#price",
+  });
+
+  function selectOption(label: string, option: string) {
+    const select = screen.getByLabelText(label) as HTMLSelectElement;
+    const value = Array.from(select.options).find((o) => o.textContent === option)?.value;
+    fireEvent.change(select, { target: { value } });
+  }
+
+  it("shows what the monitor watches", async () => {
+    routes({ "GET /monitors/1": () => json(cssMonitor) });
+    render(<MonitorDetail id="1" />);
+    const label = await screen.findByText("Watching");
+    expect(label.nextElementSibling?.textContent).toBe("CSS selector: #price");
+  });
+
+  it("changes what is watched only after confirming the new baseline", async () => {
+    const api = routes({ "PATCH /monitors/1": () => json(monitor()) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const change = screen.getByRole("button", { name: "Change what is watched…" });
+    expect((change as HTMLButtonElement).disabled).toBe(true); // nothing changed yet
+
+    selectOption("What to watch", "Part of the page (XPath)");
+    fireEvent.change(screen.getByLabelText("XPath"), { target: { value: " //h1 " } });
+    fireEvent.click(change);
+    expect(await screen.findByText("Watch something else and start a new baseline?")).toBeTruthy();
+    expect(api.calls.some((c) => c.method === "PATCH")).toBe(false);
+
+    fireEvent.click(screen.getByRole("button", { name: "Change what is watched" }));
+    expect(await screen.findByText(/A new baseline will be taken/)).toBeTruthy();
+    const patched = api.calls.find((c) => c.method === "PATCH");
+    expect(patched?.body).toEqual({ extraction_mode: "html_xpath", extraction_expression: "//h1" });
+  });
+
+  it("previews the new settings on the monitor's URL", async () => {
+    const api = routes({
+      "POST /monitors/preview": () =>
+        json({
+          requested_url: "https://example.com/news",
+          final_url: "https://example.com/news",
+          redirect_count: 0,
+          status_code: 200,
+          content_type: "text/html",
+          title: "News",
+          text: "Headline",
+          text_length: 8,
+          text_preview_truncated: false,
+          text_truncated_by_limit: false,
+          content_hash: "h",
+          extraction_mode: "html_css_selector",
+          extraction_expression: "h1",
+          match_count: 1,
+          warnings: [],
+        }),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    selectOption("What to watch", "Part of the page (CSS selector)");
+    fireEvent.change(screen.getByLabelText("CSS selector"), { target: { value: "h1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Preview" }));
+    expect(await screen.findByText("Headline")).toBeTruthy();
+    expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
+      url: "https://example.com/news",
+      extraction_mode: "html_css_selector",
+      extraction_expression: "h1",
+    });
+  });
+
+  it("goes back to the whole page without sending an expression", async () => {
+    const api = routes({
+      "GET /monitors/1": () => json(cssMonitor),
+      "PATCH /monitors/1": () => json(monitor()),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    selectOption("What to watch", "Whole page");
+    fireEvent.click(screen.getByRole("button", { name: "Change what is watched…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Change what is watched" }));
+    await waitFor(() => expect(api.calls.some((c) => c.method === "PATCH")).toBe(true));
+    expect(api.calls.find((c) => c.method === "PATCH")?.body).toEqual({
+      extraction_mode: "html_full_page",
+    });
   });
 });

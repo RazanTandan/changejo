@@ -7,6 +7,7 @@ import { use, useState, type FormEvent } from "react";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { HistoryTabs } from "@/components/HistoryTabs";
 import { IntervalSelect } from "@/components/IntervalSelect";
+import { PreviewResult } from "@/components/PreviewResult";
 import {
   ActiveBadge,
   ErrorState,
@@ -15,10 +16,12 @@ import {
   Notice,
   StaleNotice,
 } from "@/components/ui";
+import { WatchFields } from "@/components/WatchFields";
 import { apiDelete, apiPatch, apiPost, errorMessage } from "@/lib/api";
+import { describeWatch, needsExpression, watchSettings } from "@/lib/extraction";
 import { formatDateTime, formatInterval, formatRelative } from "@/lib/format";
 import { useApi, useNow } from "@/lib/useApi";
-import type { CheckRun, Monitor, PublicConfig } from "@/types/api";
+import type { CheckRun, ExtractionMode, Monitor, PreviewResponse, PublicConfig } from "@/types/api";
 
 const REFRESH_MS = 10_000;
 
@@ -77,7 +80,13 @@ function NotFound() {
   );
 }
 
-type Dialog = "delete" | "url" | null;
+type Dialog = "delete" | "url" | "watch" | null;
+
+type WatchPreview =
+  | { kind: "idle" }
+  | { kind: "loading" }
+  | { kind: "ok"; result: PreviewResponse }
+  | { kind: "error"; message: string };
 
 function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => void }) {
   const router = useRouter();
@@ -90,6 +99,9 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
   const [name, setName] = useState(monitor.name);
   const [interval, setIntervalSeconds] = useState(monitor.check_interval_seconds);
   const [newUrl, setNewUrl] = useState(monitor.url);
+  const [watchMode, setWatchMode] = useState<ExtractionMode>(monitor.extraction_mode);
+  const [watchExpression, setWatchExpression] = useState(monitor.extraction_expression ?? "");
+  const [watchPreview, setWatchPreview] = useState<WatchPreview>({ kind: "idle" });
 
   type Message = { tone: "ok" | "error" | "info"; text: string };
   async function act(label: string, action: () => Promise<string | Message | void>) {
@@ -123,6 +135,9 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
     setName(monitor.name);
     setIntervalSeconds(monitor.check_interval_seconds);
     setNewUrl(monitor.url);
+    setWatchMode(monitor.extraction_mode);
+    setWatchExpression(monitor.extraction_expression ?? "");
+    setWatchPreview({ kind: "idle" });
     setEditing(true);
     setMessage(undefined);
   }
@@ -152,6 +167,40 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
     }).finally(() => setDialog(null));
   }
 
+  // What the new settings would be sent as (no expression for modes without one).
+  const watchBody = watchSettings(watchMode, watchExpression);
+  const watchUnchanged =
+    watchMode === monitor.extraction_mode &&
+    (!needsExpression(watchMode) || watchExpression.trim() === monitor.extraction_expression);
+  const watchIncomplete = needsExpression(watchMode) && !watchExpression.trim();
+
+  function changeWatchSettings(mode: ExtractionMode) {
+    setWatchMode(mode);
+    setWatchPreview({ kind: "idle" });
+  }
+
+  async function previewWatch() {
+    setWatchPreview({ kind: "loading" });
+    try {
+      const result = await apiPost<PreviewResponse>("/monitors/preview", {
+        url: monitor.url,
+        ...watchBody,
+      });
+      setWatchPreview({ kind: "ok", result });
+    } catch (error) {
+      setWatchPreview({ kind: "error", message: errorMessage(error) });
+    }
+  }
+
+  function changeWatch() {
+    void act("watch", async () => {
+      await apiPatch(`/monitors/${monitor.id}`, watchBody);
+      setDialog(null);
+      setEditing(false);
+      return "Now watching the new selection. A new baseline will be taken at the next check.";
+    }).finally(() => setDialog(null));
+  }
+
   async function remove() {
     setBusy("delete");
     try {
@@ -168,6 +217,7 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
   const min = config.data?.min_check_interval_seconds ?? 300;
   const max = config.data?.max_check_interval_seconds ?? 604_800;
   const urlUnchanged = newUrl.trim() === monitor.url || !newUrl.trim();
+  const modes = config.data?.extraction_modes ?? [monitor.extraction_mode];
 
   return (
     <section className="stack" aria-labelledby="monitor-title">
@@ -210,6 +260,10 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
           ) : (
             "Paused"
           )}
+        </dd>
+        <dt>Watching</dt>
+        <dd className="break">
+          {describeWatch(monitor.extraction_mode, monitor.extraction_expression)}
         </dd>
         <dt>Check every</dt>
         <dd>{formatInterval(monitor.check_interval_seconds)}</dd>
@@ -304,6 +358,53 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
               </button>
             </div>
           </form>
+          {(modes.length > 1 || monitor.extraction_mode !== "html_full_page") && (
+            <form
+              className="stack url-change"
+              aria-labelledby="watch-title"
+              onSubmit={(event) => {
+                event.preventDefault();
+                if (!watchUnchanged && !watchIncomplete) setDialog("watch");
+              }}
+            >
+              <h3 id="watch-title">Change what is watched</h3>
+              <p className="muted small">
+                Watching something else also starts a <strong>new baseline</strong>: the new text is
+                not compared with the old one. Existing history is kept.
+              </p>
+              <WatchFields
+                idPrefix="edit-watch"
+                modes={modes}
+                mode={watchMode}
+                expression={watchExpression}
+                onModeChange={changeWatchSettings}
+                onExpressionChange={(value) => {
+                  setWatchExpression(value);
+                  setWatchPreview({ kind: "idle" });
+                }}
+              />
+              <div className="actions">
+                <button
+                  type="button"
+                  onClick={previewWatch}
+                  disabled={watchIncomplete || watchPreview.kind === "loading"}
+                >
+                  {watchPreview.kind === "loading" ? "Fetching…" : "Preview"}
+                </button>
+                <button type="submit" disabled={busy !== null || watchUnchanged || watchIncomplete}>
+                  Change what is watched…
+                </button>
+              </div>
+              <div aria-live="polite">
+                {watchPreview.kind === "error" && (
+                  <Notice tone="error">
+                    <strong>Preview failed:</strong> {watchPreview.message}
+                  </Notice>
+                )}
+                {watchPreview.kind === "ok" && <PreviewResult result={watchPreview.result} />}
+              </div>
+            </form>
+          )}
         </div>
       )}
 
@@ -335,6 +436,25 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
         <p>
           The next successful check becomes the new baseline. It will not be compared with the old
           page, so no change is reported for it. Existing history is kept.
+        </p>
+      </ConfirmDialog>
+      <ConfirmDialog
+        open={dialog === "watch"}
+        title="Watch something else and start a new baseline?"
+        confirmLabel="Change what is watched"
+        busy={busy === "watch"}
+        onConfirm={changeWatch}
+        onCancel={() => setDialog(null)}
+      >
+        <p className="break">
+          Now:{" "}
+          <strong>{describeWatch(monitor.extraction_mode, monitor.extraction_expression)}</strong>
+          <br />
+          New: <strong>{describeWatch(watchMode, watchExpression.trim() || null)}</strong>
+        </p>
+        <p>
+          The next successful check becomes the new baseline. It will not be compared with what was
+          watched before, so no change is reported for it. Existing history is kept.
         </p>
       </ConfirmDialog>
     </section>

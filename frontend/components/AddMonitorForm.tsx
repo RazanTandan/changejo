@@ -1,29 +1,45 @@
 "use client";
 
-// Add-monitor flow: URL -> Preview -> name + interval -> Save.
+// Add-monitor flow: URL + what to watch -> Preview -> name + interval -> Save.
 // Nothing is saved until the user presses Save.
 
 import { useRouter } from "next/navigation";
 import { useState, type FormEvent } from "react";
 
 import { IntervalSelect } from "@/components/IntervalSelect";
-import { Notice, TextBlock } from "@/components/ui";
+import { PreviewResult } from "@/components/PreviewResult";
+import { Notice } from "@/components/ui";
+import { WatchFields } from "@/components/WatchFields";
 import { ApiError, apiPost, errorMessage } from "@/lib/api";
-import { formatCount } from "@/lib/format";
+import { needsExpression, watchSettings, type WatchSettings } from "@/lib/extraction";
 import { useApi } from "@/lib/useApi";
-import type { Monitor, PreviewResponse, PublicConfig } from "@/types/api";
+import type { ExtractionMode, Monitor, PreviewResponse, PublicConfig } from "@/types/api";
 
 /** Fields whose save errors are shown next to their own input. */
 const FORM_FIELDS = ["name", "check_interval_seconds"];
 
+/** What a preview was made for: saving needs a preview of exactly these settings. */
+interface WatchRequest extends WatchSettings {
+  url: string;
+}
+
 type PreviewState =
   | { kind: "idle" }
   | { kind: "loading" }
-  | { kind: "ok"; url: string; result: PreviewResponse }
-  // ``saveable``: the website failed, not the URL itself; saving is still allowed.
-  | { kind: "error"; url: string; message: string; saveable: boolean };
+  | { kind: "ok"; request: WatchRequest; result: PreviewResponse }
+  // ``saveable``: the website failed, not the URL or settings; saving is still allowed.
+  | { kind: "error"; request: WatchRequest; message: string; saveable: boolean };
 
 const DEFAULT_INTERVAL = 3600;
+const FULL_PAGE_ONLY: ExtractionMode[] = ["html_full_page"];
+
+function sameRequest(a: WatchRequest, b: WatchRequest): boolean {
+  return (
+    a.url === b.url &&
+    a.extraction_mode === b.extraction_mode &&
+    a.extraction_expression === b.extraction_expression
+  );
+}
 
 function suggestedName(result: PreviewResponse): string {
   if (result.title) return result.title.slice(0, 200);
@@ -38,6 +54,8 @@ export function AddMonitorForm() {
   const router = useRouter();
   const config = useApi<PublicConfig>("/config");
   const [url, setUrl] = useState("");
+  const [mode, setMode] = useState<ExtractionMode>("html_full_page");
+  const [expression, setExpression] = useState("");
   const [preview, setPreview] = useState<PreviewState>({ kind: "idle" });
   const [name, setName] = useState("");
   const [interval, setIntervalSeconds] = useState<number>();
@@ -47,24 +65,27 @@ export function AddMonitorForm() {
   const min = config.data?.min_check_interval_seconds ?? 300;
   const max = config.data?.max_check_interval_seconds ?? 604_800;
   const chosenInterval = interval ?? Math.min(Math.max(DEFAULT_INTERVAL, min), max);
+  const modes = config.data?.extraction_modes ?? FULL_PAGE_ONLY;
   const trimmedUrl = url.trim();
-  const previewMatchesUrl = preview.kind !== "idle" && preview.kind !== "loading";
-  const previewIsCurrent = previewMatchesUrl && preview.url === trimmedUrl;
+  const request: WatchRequest = { url: trimmedUrl, ...watchSettings(mode, expression) };
+  const missingExpression = needsExpression(mode) && !expression.trim();
+  const previewDone = preview.kind === "ok" || preview.kind === "error";
+  const previewIsCurrent = previewDone && sameRequest(preview.request, request);
   const canSave =
     previewIsCurrent && (preview.kind === "ok" || (preview.kind === "error" && preview.saveable));
 
   async function runPreview(event: FormEvent) {
     event.preventDefault();
-    if (!trimmedUrl) return;
+    if (!trimmedUrl || missingExpression) return;
     setPreview({ kind: "loading" });
     setSaveError(undefined);
     try {
-      const result = await apiPost<PreviewResponse>("/monitors/preview", { url: trimmedUrl });
-      setPreview({ kind: "ok", url: trimmedUrl, result });
+      const result = await apiPost<PreviewResponse>("/monitors/preview", request);
+      setPreview({ kind: "ok", request, result });
       if (!name.trim()) setName(suggestedName(result));
     } catch (error) {
       const saveable = error instanceof ApiError && error.status === 502;
-      setPreview({ kind: "error", url: trimmedUrl, message: errorMessage(error), saveable });
+      setPreview({ kind: "error", request, message: errorMessage(error), saveable });
     }
   }
 
@@ -73,10 +94,13 @@ export function AddMonitorForm() {
     setSaving(true);
     setSaveError(undefined);
     try {
+      // The whole page is the default: the request stays as in V1 for it.
+      const { url: monitorUrl, ...watch } = request;
       const monitor = await apiPost<Monitor>("/monitors", {
         name: name.trim(),
-        url: trimmedUrl,
+        url: monitorUrl,
         check_interval_seconds: chosenInterval,
+        ...(watch.extraction_mode === "html_full_page" ? {} : watch),
       });
       router.push(`/monitors/${monitor.id}`);
     } catch (error) {
@@ -102,28 +126,41 @@ export function AddMonitorForm() {
   return (
     <div className="stack">
       <form onSubmit={runPreview} className="card stack" aria-labelledby="step-url">
-        <h2 id="step-url">1. Page address</h2>
+        <h2 id="step-url">1. What to monitor</h2>
         <label htmlFor="url">URL</label>
-        <div className="inline-field">
-          <input
-            id="url"
-            type="url"
-            inputMode="url"
-            autoComplete="url"
-            required
-            placeholder="https://example.com/page"
-            value={url}
-            onChange={(event) => setUrl(event.target.value)}
-            aria-describedby="url-help"
-          />
-          <button type="submit" disabled={!trimmedUrl || preview.kind === "loading"}>
-            {preview.kind === "loading" ? "Fetching…" : "Preview"}
-          </button>
-        </div>
+        <input
+          id="url"
+          type="url"
+          inputMode="url"
+          autoComplete="url"
+          required
+          placeholder="https://example.com/page"
+          value={url}
+          onChange={(event) => setUrl(event.target.value)}
+          aria-describedby="url-help"
+        />
         <p id="url-help" className="muted small">
           Public http(s) pages only. Pages are read as plain HTML; content that needs JavaScript or
           a login cannot be monitored.
         </p>
+        {modes.length > 1 && (
+          <WatchFields
+            idPrefix="watch"
+            modes={modes}
+            mode={mode}
+            expression={expression}
+            onModeChange={setMode}
+            onExpressionChange={setExpression}
+          />
+        )}
+        <div className="actions">
+          <button
+            type="submit"
+            disabled={!trimmedUrl || missingExpression || preview.kind === "loading"}
+          >
+            {preview.kind === "loading" ? "Fetching…" : "Preview"}
+          </button>
+        </div>
       </form>
 
       <section aria-live="polite" aria-busy={preview.kind === "loading"}>
@@ -140,8 +177,11 @@ export function AddMonitorForm() {
         {preview.kind === "ok" && <PreviewResult result={preview.result} />}
       </section>
 
-      {previewMatchesUrl && !previewIsCurrent && (
-        <Notice tone="warning">The URL changed since the preview. Preview it again.</Notice>
+      {previewDone && !previewIsCurrent && (
+        <Notice tone="warning">
+          {preview.request.url !== request.url ? "The URL" : "What to watch"} changed since the
+          preview. Preview it again.
+        </Notice>
       )}
 
       {canSave && (
@@ -184,47 +224,6 @@ export function AddMonitorForm() {
             </button>
           </div>
         </form>
-      )}
-    </div>
-  );
-}
-
-function PreviewResult({ result }: { result: PreviewResponse }) {
-  return (
-    <div className="card stack">
-      <h2>Preview</h2>
-      <dl className="facts">
-        <dt>Page title</dt>
-        <dd>{result.title ?? <span className="muted">(none)</span>}</dd>
-        <dt>Final URL</dt>
-        <dd className="break">
-          {result.final_url}
-          {result.redirect_count > 0 && (
-            <span className="muted">
-              {" "}
-              (after {result.redirect_count} redirect{result.redirect_count === 1 ? "" : "s"})
-            </span>
-          )}
-        </dd>
-        <dt>Response</dt>
-        <dd>
-          HTTP {result.status_code}, {result.content_type ?? "unknown type"}
-        </dd>
-        <dt>Text</dt>
-        <dd>{formatCount(result.text_length)} characters</dd>
-      </dl>
-      {result.warnings.map((warning) => (
-        <Notice key={warning} tone="warning">
-          {warning}
-        </Notice>
-      ))}
-      <h3>Text that will be monitored</h3>
-      <TextBlock text={result.text} label="Extracted page text" />
-      {result.text_preview_truncated && (
-        <p className="muted small">
-          Showing the first {formatCount(result.text.length)} of {formatCount(result.text_length)}{" "}
-          characters.
-        </p>
       )}
     </div>
   );

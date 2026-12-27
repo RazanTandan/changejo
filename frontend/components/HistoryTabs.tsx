@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { ErrorState, Loading, Pagination, RunStatusBadge } from "@/components/ui";
+import { describeWatch } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
 import type { ChangeSummary, CheckRun, Monitor, ObservationSummary, Page } from "@/types/api";
@@ -189,7 +190,7 @@ function VersionsList({ monitor, version }: { monitor: Monitor; version: number 
             <span className="muted">
               {formatCount(obs.text_length)} characters
               {obs.text_truncated && " (cut at the size limit)"}
-              {obs.url_revision !== monitor.url_revision && " · previous URL"}
+              {obs.url_revision !== monitor.url_revision && ` · ${olderVersionNote(obs, monitor)}`}
             </span>
           </li>
         ))}
@@ -197,4 +198,15 @@ function VersionsList({ monitor, version }: { monitor: Monitor; version: number 
       <Pagination {...history.data} onChange={history.setOffset} />
     </>
   );
+}
+
+/** Why a version is not compared with the monitor's current text. */
+export function olderVersionNote(obs: ObservationSummary, monitor: Monitor): string {
+  if (obs.requested_url !== monitor.url) return "previous URL";
+  if (
+    obs.extraction_mode !== monitor.extraction_mode ||
+    obs.extraction_expression !== monitor.extraction_expression
+  )
+    return `different selection (${describeWatch(obs.extraction_mode, obs.extraction_expression)})`;
+  return "before a settings change";
 }

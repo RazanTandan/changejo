@@ -10,9 +10,9 @@ text changes and shows what changed.
 > and with Docker Compose; the final release check (fresh install, acceptance
 > checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
 >
-> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestone 1 adds
-> per-monitor extraction settings (`extraction_mode`, `extraction_expression`); only
-> `html_full_page`, the V1 behavior, is available so far.
+> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–2:
+> a monitor can watch the whole page (the default, as in V1) or only part of it, chosen
+> with a CSS selector or an XPath expression. JSON monitoring follows in milestone 3.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -235,6 +235,37 @@ API docs: http://127.0.0.1:3000/api/docs (development mode).
   blocks can appear joined, e.g. `GitHubRepository`). The preview warns when a page
   appears to need JavaScript.
 
+## Watching part of a page (CSS selector or XPath)
+
+"What to watch" (when adding a monitor, or under **Edit** on its page) can be the
+**whole page** (default) or only part of it. Only that part is compared, so a changing
+banner or "last updated" line elsewhere no longer counts as a change.
+
+| Mode | Examples | Result |
+|---|---|---|
+| CSS selector | `#price`, `.release-notes`, `main h2, main p` | text of each matching element |
+| XPath 1.0 | `//main//h2`, `//*[@id='price']`, `//meta[@name='version']/@content`, `count(//li)` | text of elements, text nodes and attribute values; or one value such as a count |
+
+- Matches are listed in page order, separated by a blank line. Each element is turned
+  into text by the same rules as the whole page (scripts, styles and hidden elements are
+  left out; an element inside another match is not repeated).
+- Selectors see the HTML the server sends (the browser's "View page source"), not the
+  page after JavaScript has run (what the browser's inspector shows). The preview shows
+  the match count and the text before you save.
+- **Nothing matches** at a check: the check **fails** with `no_matches` and the last
+  saved text is kept (a redesigned page must not look like "everything was removed").
+  ChangeJo never falls back to the whole page. The preview shows "0 matches" with an
+  explanation; saving is still allowed.
+- Invalid expressions are refused when saving (`invalid_expression`, with the reason).
+  XPath is limited to the standard XPath 1.0 functions: no variables, namespace
+  prefixes, regular expressions or extension functions.
+- Limits: at most `APP_EXTRACTION_MAX_MATCHES` matches (default 1,000; more fails with
+  `too_many_matches`), and each extraction runs in a separate worker process that is
+  stopped after `APP_EXTRACTION_TIMEOUT_SECONDS` (default 10; `extraction_timeout`),
+  because some expressions can take minutes on large pages. Starting a worker adds about
+  a second to each check of such a monitor.
+- Changing what is watched starts a new baseline, like changing the URL.
+
 ## Fetch security (SSRF protection)
 
 The backend fetches user-supplied URLs, so it treats them as hostile:
@@ -269,7 +300,7 @@ Monitors are checked automatically (see "Scheduling" below);
    - different → **changed**: the new text and a change event with a diff are saved
      together (all or nothing).
 3. A failed fetch is recorded as a **failed** run with an error code. It never replaces
-   or deletes saved text.
+   or deletes saved text. So is a selector that matches nothing (`no_matches`).
 4. The next check is due one interval after this check started.
 
 Rules:

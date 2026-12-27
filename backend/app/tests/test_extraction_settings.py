@@ -1,9 +1,8 @@
 """V2 extraction settings: storage, validation, new baselines, upgrade from V1.
 
-Only the whole page can be monitored so far; the other modes are refused until
-their milestone adds them to ``extraction_config.AVAILABLE_MODES``. Tests that
-need a second mode make one available with ``monkeypatch`` (the extraction
-itself is not involved in those tests).
+The JSON modes are refused until their milestone (V2-3) adds them to
+``extraction_config.AVAILABLE_MODES``. CSS and XPath extraction themselves are
+tested in test_selection.py.
 """
 
 import asyncio
@@ -36,7 +35,7 @@ from app.tests.test_checks import (
 )
 
 CSS = ExtractionMode.HTML_CSS_SELECTOR
-NOT_YET_AVAILABLE = [m for m in ExtractionMode if m != ExtractionMode.HTML_FULL_PAGE]
+NOT_YET_AVAILABLE = [ExtractionMode.JSON_FULL, ExtractionMode.JSON_PATH]
 
 
 @pytest.fixture
@@ -56,15 +55,6 @@ async def client(app: FastAPI) -> AsyncIterator[AsyncClient]:
     transport = ASGITransport(app=app, raise_app_exceptions=False)
     async with AsyncClient(transport=transport, base_url="http://test") as http_client:
         yield http_client
-
-
-@pytest.fixture
-def css_available(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Pretend CSS selectors are implemented (as they will be in V2-2)."""
-    monkeypatch.setattr(
-        "app.services.extraction_config.AVAILABLE_MODES",
-        frozenset({ExtractionMode.HTML_FULL_PAGE, CSS}),
-    )
 
 
 async def post_monitor(client: AsyncClient, **fields: Any) -> Any:
@@ -115,9 +105,7 @@ async def test_whole_page_takes_no_expression(client: AsyncClient) -> None:
     assert "does not use an expression" in response.json()["detail"]
 
 
-async def test_expression_mode_needs_an_expression(
-    client: AsyncClient, css_available: None
-) -> None:
+async def test_expression_mode_needs_an_expression(client: AsyncClient) -> None:
     response = await post_monitor(client, extraction_mode=CSS.value)
     assert response.status_code == 422
     assert "needs an expression" in response.json()["detail"]
@@ -137,7 +125,7 @@ async def test_expression_mode_needs_an_expression(
     ],
 )
 async def test_bad_expressions_are_refused(
-    client: AsyncClient, css_available: None, expression: str, reason: str
+    client: AsyncClient, expression: str, reason: str
 ) -> None:
     response = await post_monitor(
         client, extraction_mode=CSS.value, extraction_expression=expression
@@ -169,7 +157,7 @@ async def test_refused_edit_changes_nothing(client: AsyncClient) -> None:
     await check(client, monitor["id"])
     for fields in (
         {"name": "Renamed", "extraction_expression": "main"},  # whole page: no expression
-        {"name": "Renamed", "extraction_mode": CSS.value, "extraction_expression": "main"},
+        {"name": "Renamed", "extraction_mode": "json_path", "extraction_expression": "$.a"},
     ):
         response = await patch(client, monitor["id"], **fields)
         assert response.status_code == 422
@@ -180,7 +168,7 @@ async def test_refused_edit_changes_nothing(client: AsyncClient) -> None:
 
 
 async def test_settings_changes_start_new_baselines(
-    client: AsyncClient, site: StubWebsite, app: FastAPI, css_available: None
+    client: AsyncClient, site: StubWebsite, app: FastAPI
 ) -> None:
     monitor = (await post_monitor(client)).json()
     mid = monitor["id"]
@@ -213,14 +201,10 @@ async def test_settings_changes_start_new_baselines(
 
 
 async def test_switching_between_expression_modes_needs_a_new_expression(
-    client: AsyncClient, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient,
 ) -> None:
     # A CSS selector is not an XPath: switching modes must never silently
     # reuse the old expression with the new mode.
-    monkeypatch.setattr(
-        "app.services.extraction_config.AVAILABLE_MODES",
-        frozenset({ExtractionMode.HTML_FULL_PAGE, CSS, ExtractionMode.HTML_XPATH}),
-    )
     monitor = (
         await post_monitor(client, extraction_mode=CSS.value, extraction_expression="main")
     ).json()
@@ -237,7 +221,7 @@ async def test_switching_between_expression_modes_needs_a_new_expression(
 
 
 async def test_settings_edit_during_check_discards_the_old_result(
-    client: AsyncClient, site: StubWebsite, app: FastAPI, css_available: None
+    client: AsyncClient, site: StubWebsite, app: FastAPI
 ) -> None:
     monitor = (await post_monitor(client)).json()
     task = await start_held_check(client, site, monitor["id"])
@@ -268,29 +252,20 @@ async def test_observations_record_the_settings_that_made_them(client: AsyncClie
 
 
 async def test_observation_snapshot_follows_the_monitors_settings(
-    client: AsyncClient, css_available: None, monkeypatch: pytest.MonkeyPatch
+    client: AsyncClient, site: StubWebsite
 ) -> None:
-    # Stand-in for the CSS extraction that V2-2 adds: whatever it returns must
-    # be saved together with the settings that produced it.
-    seen: list[ExtractionConfig] = []
-
-    def fake_extraction(
-        body: bytes, charset: str | None, config: ExtractionConfig, *, max_chars: int
-    ) -> Any:
-        seen.append(config)
-        content = process_html(body, charset, max_chars=max_chars)
-        return type(content)(**{**content.__dict__, "match_count": 3})
-
-    monkeypatch.setattr("app.services.checks.process_content", fake_extraction)
+    site.body = page("First", "Second", "Third")
     monitor = (
-        await post_monitor(client, extraction_mode=CSS.value, extraction_expression="main")
+        await post_monitor(client, extraction_mode=CSS.value, extraction_expression="p")
     ).json()
     run = await check(client, monitor["id"])
-    assert seen == [ExtractionConfig(CSS, "main")]
+    assert run["status"] == "baseline"
     observation = await get_json(client, f"/api/observations/{run['observation_id']}")
     assert observation["extraction_mode"] == CSS.value
-    assert observation["extraction_expression"] == "main"
+    assert observation["extraction_expression"] == "p"
     assert observation["match_count"] == 3
+    assert observation["extractor_version"] == "css-1"
+    assert observation["extracted_text"] == "First\n\nSecond\n\nThird"
 
 
 async def test_text_made_with_other_settings_is_never_compared(
@@ -339,14 +314,11 @@ async def test_check_of_a_mode_this_version_cannot_process_fails_safely(
     sessionmaker: async_sessionmaker[AsyncSession] = app.state.sessionmaker
     async with sessionmaker() as session:
         await session.execute(
-            text(
-                "UPDATE monitors SET extraction_mode = 'html_xpath', "
-                "extraction_expression = '//main'"
-            )
+            text("UPDATE monitors SET extraction_mode = 'json_path', extraction_expression = '$.a'")
         )
         await session.commit()
     run = await check(client, monitor["id"])
-    assert run["status"] == "failed" and run["error_code"] == "internal_error"
+    assert run["status"] == "failed" and run["error_code"] == "extraction_failed"
     assert await count(app, Observation) == 0
 
 

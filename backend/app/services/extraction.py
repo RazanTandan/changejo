@@ -16,13 +16,20 @@ simple inline-style cases above: static HTML cannot tell us what a browser
 would really show.
 
 The output is raw text; ``normalization.normalize_text`` cleans it up.
+
+The same rules render a single element selected by a CSS selector
+(``render_tag_text``, BeautifulSoup tree) or by XPath (``render_lxml_text``,
+lxml tree). Both trees come from the same lxml HTML parser fed the same way,
+and a test checks that the two renderers agree.
 """
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from bs4 import BeautifulSoup, Tag, UnicodeDammit
 from bs4.element import NavigableString, PageElement
+from lxml import etree
 
 # Bump when extraction rules change, so stored observations record which
 # rules produced them.
@@ -78,7 +85,23 @@ def decode_html(body: bytes, header_charset: str | None) -> tuple[str, str | Non
 def extract_text(body: bytes, header_charset: str | None = None) -> ExtractedPage:
     markup, encoding = decode_html(body, header_charset)
     soup = BeautifulSoup(markup, "lxml")
-    return ExtractedPage(text=_render_text(soup), title=_title(soup), encoding=encoding)
+    return ExtractedPage(text=render_tag_text(soup), title=page_title(soup), encoding=encoding)
+
+
+def parse_lxml(markup: str) -> etree._Element:
+    """Parse decoded HTML into an lxml tree exactly as BeautifulSoup's "lxml"
+    builder does (same parser, same options, whole string fed at once), so
+    XPath sees the same document as the CSS and whole-page modes."""
+    # huge_tree: lxml's tree builder otherwise silently drops everything nested
+    # deeper than 256 elements, which BeautifulSoup keeps. The body is already
+    # limited in size, and XPath runs in a time-limited worker process.
+    parser = etree.HTMLParser(recover=True, huge_tree=True)
+    try:
+        parser.feed(markup)
+        root = parser.close()
+    except etree.XMLSyntaxError:  # nothing to parse (empty or whitespace-only page)
+        root = None
+    return root if root is not None else etree.Element("html")
 
 
 class _Marker:
@@ -94,15 +117,17 @@ _NEWLINE = _Marker("\n")
 _CELL_SEPARATOR = _Marker(" | ")
 
 
-def _render_text(soup: BeautifulSoup) -> str:
-    """Walk the tree once, in document order, writing text as we go.
+def render_tag_text(root: Tag) -> str:
+    """Readable text of ``root`` (a whole page or one element) and everything in it.
+
+    Walk the tree once, in document order, writing text as we go.
 
     Linear time and an explicit stack (no recursion), so large or deeply
     nested hostile pages cannot make it slow or overflow the call stack.
     The tree is never modified.
     """
     out: list[str] = []
-    stack: list[PageElement | _Marker] = [soup]
+    stack: list[PageElement | _Marker] = [root]
     while stack:
         item = stack.pop()
         if isinstance(item, _Marker):
@@ -137,7 +162,88 @@ def _render_text(soup: BeautifulSoup) -> str:
     return "".join(out)
 
 
-def _title(soup: BeautifulSoup) -> str | None:
+def render_lxml_text(root: etree._Element) -> str:
+    """``render_tag_text`` for an lxml element: the same rules, the same output.
+
+    lxml keeps text differently: an element's leading text is ``.text`` and
+    the text after each child is that child's ``.tail`` (it belongs to the
+    parent, so the root's own tail is never included). BeautifulSoup also
+    collapses whitespace-only text outside <pre>/<textarea>; that is done
+    here too, so both trees give the same text.
+    """
+    out: list[str] = []
+    preserve = any(el.tag in _PRESERVE_WHITESPACE for el in (root, *root.iterancestors()))
+    stack: list[tuple[etree._Element | str | _Marker, bool]] = [(root, preserve)]
+    while stack:
+        item, preserve = stack.pop()
+        if isinstance(item, _Marker):
+            out.append(item.text)
+            continue
+        if isinstance(item, str):
+            out.append(item if preserve else _collapse_whitespace_only(item))
+            continue
+        name = item.tag
+        if not isinstance(name, str):
+            continue  # comment or processing instruction (its tail is pushed separately)
+        if name in REMOVED_TAGS or _is_hidden_attributes(item.get("hidden"), item.get("style")):
+            continue
+        if name == "br":
+            out.append("\n")
+            continue
+        if name in BLOCK_TAGS:
+            out.append("\n")
+            stack.append((_NEWLINE, preserve))
+        inside = preserve or name in _PRESERVE_WHITESPACE
+        children: list[tuple[etree._Element | str | _Marker, bool]] = []
+        if item.text:
+            children.append((item.text, inside))
+        seen_cell = False
+        for child in item:
+            if isinstance(child.tag, str) and child.tag in CELL_TAGS:
+                if seen_cell:
+                    children.append((_CELL_SEPARATOR, inside))
+                seen_cell = True
+            children.append((child, inside))
+            if child.tail:
+                children.append((child.tail, inside))
+        stack.extend(reversed(children))
+    return "".join(out)
+
+
+# As BeautifulSoup does when it builds its tree (BeautifulSoup.endData).
+_PRESERVE_WHITESPACE = frozenset({"pre", "textarea"})
+_ASCII_WHITESPACE = frozenset(" \n\t\f\r")
+
+
+def _collapse_whitespace_only(text: str) -> str:
+    if not all(ch in _ASCII_WHITESPACE for ch in text):
+        return text
+    return "\n" if "\n" in text else " "
+
+
+def tag_is_shown(tag: Tag) -> bool:
+    """False if ``tag`` or an element around it is removed or hidden, i.e. the
+    whole-page text would not include it."""
+    return not any(_is_removed(t) for t in _with_ancestors_bs4(tag))
+
+
+def lxml_is_shown(element: etree._Element) -> bool:
+    for el in (element, *element.iterancestors()):
+        if el.tag in REMOVED_TAGS or _is_hidden_attributes(el.get("hidden"), el.get("style")):
+            return False
+    return True
+
+
+def _with_ancestors_bs4(tag: Tag) -> Iterable[Tag]:
+    yield tag
+    yield from tag.parents
+
+
+def _is_removed(tag: Tag) -> bool:
+    return tag.name in REMOVED_TAGS or _is_hidden(tag)
+
+
+def page_title(soup: BeautifulSoup) -> str | None:
     # The page's own <title>, not one inside an SVG/MathML drawing (those label
     # icons, e.g. "Close"). Only the first few candidates are checked, so a
     # hostile page with thousands of nested titles cannot make this slow.
@@ -148,9 +254,26 @@ def _title(soup: BeautifulSoup) -> str | None:
     return None
 
 
+def lxml_page_title(root: etree._Element) -> str | None:
+    """``page_title`` for an lxml tree."""
+    for index, tag in enumerate(root.iter("title")):
+        if index >= _TITLE_CANDIDATES:
+            break
+        if not any(a.tag in ("svg", "math") for a in tag.iterancestors()):
+            title = " ".join(" ".join(tag.itertext()).split())
+            return title[:_TITLE_MAX_CHARS] or None
+    return None
+
+
 def _is_hidden(tag: Tag) -> bool:
     hidden = tag.get("hidden")
-    if hidden is not None and str(hidden).lower() != "until-found":
-        return True
     style = tag.get("style")
-    return isinstance(style, str) and bool(_HIDDEN_STYLE.search(style))
+    return _is_hidden_attributes(
+        None if hidden is None else str(hidden), style if isinstance(style, str) else None
+    )
+
+
+def _is_hidden_attributes(hidden: str | None, style: str | None) -> bool:
+    if hidden is not None and hidden.lower() != "until-found":
+        return True
+    return style is not None and bool(_HIDDEN_STYLE.search(style))

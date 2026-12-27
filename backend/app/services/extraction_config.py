@@ -1,8 +1,8 @@
 """A monitor's extraction settings: which part of the response it compares.
 
     html_full_page     the readable text of the whole page (V1 behavior, the default)
-    html_css_selector  text of the elements a CSS selector matches        (V2-2)
-    html_xpath         text of the nodes/values an XPath matches           (V2-2)
+    html_css_selector  text of the elements a CSS selector matches
+    html_xpath         text of the nodes/values an XPath 1.0 expression matches
     json_full          the whole JSON document, in a canonical form        (V2-3)
     json_path          the values a JSONPath expression selects            (V2-3)
 
@@ -11,15 +11,21 @@ exactly like changing the URL (see services/monitors.py). Each observation
 stores the settings that produced it.
 
 Only the modes in ``AVAILABLE_MODES`` can be chosen; the others are refused
-until the milestone that implements them adds them there.
+until the milestone that implements them adds them there. Expressions are
+checked when they are saved (syntax, and for XPath only standard functions);
+see services/selection.py.
 """
 
 from dataclasses import dataclass
 
 from app.db.models import EXPRESSION_MODES, ExtractionMode
 from app.services.errors import ValidationFailedError
+from app.services.extraction_errors import INVALID_EXPRESSION, ExtractionError
+from app.services.selection import compile_css, compile_xpath
 
-AVAILABLE_MODES = frozenset({ExtractionMode.HTML_FULL_PAGE})
+AVAILABLE_MODES = frozenset(
+    {ExtractionMode.HTML_FULL_PAGE, ExtractionMode.HTML_CSS_SELECTOR, ExtractionMode.HTML_XPATH}
+)
 
 _LABELS = {
     ExtractionMode.HTML_FULL_PAGE: "Whole page",
@@ -32,6 +38,10 @@ _LABELS = {
 
 class ExtractionModeUnavailableError(ValidationFailedError):
     code = "extraction_mode_unavailable"
+
+
+class InvalidExpressionError(ValidationFailedError):
+    code = INVALID_EXPRESSION
 
 
 @dataclass(frozen=True)
@@ -60,6 +70,18 @@ def validate_config(mode: ExtractionMode, expression: str | None) -> ExtractionC
     if needs_expression(mode):
         if not expression:
             raise ValidationFailedError(f"“{label(mode)}” needs an expression")
+        check_expression(mode, expression)
     elif expression is not None:
         raise ValidationFailedError(f"“{label(mode)}” does not use an expression")
     return ExtractionConfig(mode, expression)
+
+
+def check_expression(mode: ExtractionMode, expression: str) -> None:
+    """Static check (fast, safe in the API process): raises ``InvalidExpressionError``."""
+    try:
+        if mode == ExtractionMode.HTML_CSS_SELECTOR:
+            compile_css(expression)
+        elif mode == ExtractionMode.HTML_XPATH:
+            compile_xpath(expression)
+    except ExtractionError as exc:
+        raise InvalidExpressionError(exc.message) from None

@@ -2,7 +2,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Path, Query, Response, status
 
-from app.api.deps import CheckRunnerDep, FetcherDep, SchedulerDep, SessionDep, SettingsDep
+from app.api.deps import (
+    CheckRunnerDep,
+    ExtractionDep,
+    FetcherDep,
+    SchedulerDep,
+    SessionDep,
+    SettingsDep,
+)
 from app.api.routes.history import observation_summary
 from app.api.schemas.errors import ErrorResponse
 from app.api.schemas.history import ChangeSummary, CheckRunOut, ObservationSummary, Page
@@ -16,6 +23,7 @@ from app.api.schemas.monitors import (
 )
 from app.services import history
 from app.services import monitors as service
+from app.services.extraction_config import validate_config
 from app.services.preview import preview_page
 
 # The preview response shows at most this much text (the browser does not
@@ -73,10 +81,18 @@ async def create_monitor(
     responses={502: {"model": ErrorResponse, "description": "The website could not be fetched"}},
 )
 async def preview(
-    body: PreviewRequest, fetcher: FetcherDep, settings: SettingsDep
+    body: PreviewRequest, fetcher: FetcherDep, extraction: ExtractionDep, settings: SettingsDep
 ) -> PreviewResponse:
-    """Fetch a URL safely and show its extracted text. Does not save anything."""
-    result = await preview_page(body.url, fetcher=fetcher, settings=settings)
+    """Fetch a URL safely and show the text a monitor with these extraction
+    settings would compare. Does not save anything.
+
+    An invalid expression is refused before anything is fetched (422,
+    ``invalid_expression``).
+    """
+    config = validate_config(body.extraction_mode, body.extraction_expression)
+    result = await preview_page(
+        body.url, config, fetcher=fetcher, extraction=extraction, settings=settings
+    )
     text = result.content.text
     return PreviewResponse(
         requested_url=result.fetch.requested_url,
@@ -90,6 +106,9 @@ async def preview(
         text_preview_truncated=len(text) > PREVIEW_TEXT_CHARS,
         text_truncated_by_limit=result.content.truncated,
         content_hash=result.content.content_hash,
+        extraction_mode=result.config.mode,
+        extraction_expression=result.config.expression,
+        match_count=result.content.match_count,
         warnings=result.warnings,
     )
 

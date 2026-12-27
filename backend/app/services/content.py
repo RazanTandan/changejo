@@ -2,9 +2,13 @@
 
 The single pipeline used by both the preview and scheduled checks, so a page
 is always processed the same way. ``process_content`` chooses the extraction
-from the monitor's settings; for the whole page (V1 behavior):
+from the monitor's settings:
 
-    extract_text -> normalize_text -> (bounded length) -> content_hash
+    whole page (V1):  extract_text -> normalize_text -> (bounded length) -> content_hash
+    CSS / XPath:      select_* -> parts joined by a blank line -> normalize_text -> ...
+
+A selection that matches nothing gives empty text with ``match_count == 0``;
+the caller decides what that means (the preview shows it, a check fails).
 """
 
 from dataclasses import dataclass
@@ -14,6 +18,13 @@ from app.services.extraction import EXTRACTOR_VERSION, extract_text
 from app.services.extraction_config import ExtractionConfig
 from app.services.fingerprint import content_hash
 from app.services.normalization import normalize_text
+from app.services.selection import Selection, select_css, select_xpath
+
+# Per-mode extractor versions: bump one when that mode's rules change, so only
+# monitors of that mode start a new baseline.
+CSS_EXTRACTOR_VERSION = "css-1"
+XPATH_EXTRACTOR_VERSION = "xpath-1"
+DEFAULT_MAX_MATCHES = 1000
 
 
 @dataclass(frozen=True)
@@ -29,22 +40,68 @@ class PageContent:
 
 
 def process_content(
-    body: bytes, charset: str | None, config: ExtractionConfig, *, max_chars: int
+    body: bytes,
+    charset: str | None,
+    config: ExtractionConfig,
+    *,
+    max_chars: int,
+    max_matches: int = DEFAULT_MAX_MATCHES,
 ) -> PageContent:
-    """CPU-bound: call via ``asyncio.to_thread`` from async code.
+    """CPU-bound. Use ``ExtractionRunner`` from async code: it runs the
+    expression modes in a worker process with a time limit.
 
     Never falls back to another mode: a mode this version can't process is an
-    error, not the whole page.
+    error, not the whole page. Raises ``ExtractionError`` for an invalid
+    expression or too many matches.
     """
     if config.mode == ExtractionMode.HTML_FULL_PAGE:
         return process_html(body, charset, max_chars=max_chars)
+    if config.mode == ExtractionMode.HTML_CSS_SELECTOR and config.expression:
+        selection = select_css(body, charset, config.expression, max_matches=max_matches)
+        return _from_selection(selection, CSS_EXTRACTOR_VERSION, max_chars=max_chars)
+    if config.mode == ExtractionMode.HTML_XPATH and config.expression:
+        selection = select_xpath(body, charset, config.expression, max_matches=max_matches)
+        return _from_selection(selection, XPATH_EXTRACTOR_VERSION, max_chars=max_chars)
     raise ValueError(f"Extraction mode {config.mode} is not implemented")
 
 
 def process_html(body: bytes, charset: str | None, *, max_chars: int) -> PageContent:
     """CPU-bound (HTML parsing): call via ``asyncio.to_thread`` from async code."""
     page = extract_text(body, charset)
-    text = normalize_text(page.text)
+    return _bounded(
+        page.text,
+        title=page.title,
+        encoding=page.encoding,
+        extractor_version=EXTRACTOR_VERSION,
+        match_count=None,
+        max_chars=max_chars,
+    )
+
+
+def _from_selection(selection: Selection, extractor_version: str, *, max_chars: int) -> PageContent:
+    # Each part is normalized on its own first, so a blank line always separates
+    # two matches (normalizing the joined text keeps at most one blank line).
+    parts = (normalize_text(part) for part in selection.parts)
+    return _bounded(
+        "\n\n".join(part for part in parts if part),
+        title=selection.title,
+        encoding=selection.encoding,
+        extractor_version=extractor_version,
+        match_count=selection.match_count,
+        max_chars=max_chars,
+    )
+
+
+def _bounded(
+    raw_text: str,
+    *,
+    title: str | None,
+    encoding: str | None,
+    extractor_version: str,
+    match_count: int | None,
+    max_chars: int,
+) -> PageContent:
+    text = normalize_text(raw_text)
     full_length = len(text)
     truncated = full_length > max_chars
     if truncated:
@@ -52,11 +109,12 @@ def process_html(body: bytes, charset: str | None, *, max_chars: int) -> PageCon
     return PageContent(
         text=text,
         content_hash=content_hash(text),
-        title=page.title,
+        title=title,
         truncated=truncated,
         full_length=full_length,
-        encoding=page.encoding,
-        extractor_version=EXTRACTOR_VERSION,
+        encoding=encoding,
+        extractor_version=extractor_version,
+        match_count=match_count,
     )
 
 

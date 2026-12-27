@@ -299,6 +299,19 @@ input[aria-invalid="true"] {
   padding-top: 1rem;
 }
 
+.stack-tight > * {
+  margin: 0;
+}
+
+.stack-tight > * + * {
+  margin-top: 0.35rem;
+}
+
+.examples {
+  margin: 0;
+  padding-left: 1.25rem;
+}
+
 /* --- badges and notices ----------------------------------------------------- */
 
 .badges {

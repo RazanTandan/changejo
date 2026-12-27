@@ -71,6 +71,13 @@ class Settings(BaseSettings):
     # arbitrary services (SSH, databases, ...) on public hosts.
     fetch_allowed_ports: list[int] = Field(default_factory=lambda: [80, 443, 8080, 8443])
 
+    # --- CSS selector / XPath extraction (V2) -----------------------------
+    # Each runs in a worker process that is stopped after this long, so a slow
+    # expression on a large page cannot tie up the backend.
+    extraction_timeout_seconds: float = Field(default=10.0, ge=0.1, le=120)
+    # A check or preview fails if an expression matches more parts than this.
+    extraction_max_matches: int = Field(default=1000, ge=1, le=100_000)
+
     # --- Optional Telegram notifications ----------------------------------
     telegram_bot_token: SecretStr | None = None
     telegram_chat_id: str | None = None
