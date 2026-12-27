@@ -8,7 +8,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict
 
-from app.db.models import CheckRunStatus
+from app.db.models import CheckRunStatus, ExtractionMode
 
 
 class Page[T](BaseModel):
@@ -52,6 +52,10 @@ class ObservationSummary(BaseModel):
     text_truncated: bool
     response_bytes: int | None
     extractor_version: str | None
+    # The extraction settings that produced this version's text.
+    extraction_mode: ExtractionMode
+    extraction_expression: str | None
+    match_count: int | None
 
 
 class ObservationOut(ObservationSummary):

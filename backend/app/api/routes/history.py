@@ -36,6 +36,9 @@ def observation_summary(observation: Observation, text_length: int) -> Observati
         text_truncated=observation.text_truncated,
         response_bytes=observation.response_bytes,
         extractor_version=observation.extractor_version,
+        extraction_mode=observation.extraction_mode,
+        extraction_expression=observation.extraction_expression,
+        match_count=observation.match_count,
     )
 
 

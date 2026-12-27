@@ -37,6 +37,8 @@ export function monitor(overrides: Record<string, unknown> = {}) {
     name: "News",
     url: "https://example.com/news",
     url_revision: 1,
+    extraction_mode: "html_full_page",
+    extraction_expression: null,
     check_interval_seconds: 3600,
     is_active: true,
     created_at: "2026-12-10T10:00:00Z",

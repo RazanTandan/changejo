@@ -23,6 +23,7 @@ from app.services import checks as checks_module
 from app.services import history as history_service
 from app.services.address_policy import AddressPolicy
 from app.services.checks import CheckRunner, recover_interrupted_runs
+from app.services.extraction_config import FULL_PAGE
 from app.services.safe_fetcher import FetchError, FetchLimits, FetchResult, SafeFetcher
 from app.tests.conftest import make_settings
 
@@ -587,7 +588,7 @@ async def test_late_interruption_does_not_overwrite_a_saved_result(
     run = await check(client, monitor["id"])
     runner: CheckRunner = app.state.check_runner
     started = checks_module._Started(
-        run["id"], monitor["id"], monitor["url"], 1, ts(run["started_at"])
+        run["id"], monitor["id"], monitor["url"], 1, FULL_PAGE, ts(run["started_at"])
     )
     await runner._record_interrupted(started)
 

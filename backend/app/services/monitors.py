@@ -10,9 +10,14 @@ Scheduling policy (``next_check_at`` is the persisted source of truth):
 - Resume: a check is due immediately.
 - Interval edit (active monitor): next check = last attempt + new interval,
   but never in the past. If there was no attempt yet, it stays due now.
-- URL edit: ``url_revision`` is incremented, so the next successful check
-  becomes a new baseline and is never compared with the old page. Old
-  history is kept. Status resets to ``pending`` and a check is due now.
+- URL edit or extraction settings edit (what is compared changes):
+  ``url_revision`` is incremented, so the next successful check becomes a new
+  baseline and is never compared with the old text. Old history is kept.
+  Status resets to ``pending`` and a check is due now.
+
+Extraction settings (``services/extraction_config.py``): the mode defaults to
+the whole page. Changing the mode to one that needs an expression requires the
+expression in the same request; changing to the whole page clears it.
 """
 
 from datetime import datetime, timedelta
@@ -22,9 +27,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config import Settings
 from app.db.base import utcnow
-from app.db.models import Monitor, MonitorStatus
+from app.db.models import ExtractionMode, Monitor, MonitorStatus
 from app.db.session import begin_write
 from app.services.errors import NotFoundError, ValidationFailedError
+from app.services.extraction_config import (
+    ExtractionConfig,
+    label,
+    needs_expression,
+    validate_config,
+)
 from app.services.url_policy import InvalidUrlError, normalize_url
 
 
@@ -70,13 +81,18 @@ async def create_monitor(
     url: str,
     check_interval_seconds: int,
     settings: Settings,
+    extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE,
+    extraction_expression: str | None = None,
     now: datetime | None = None,
 ) -> Monitor:
     now = now or utcnow()
+    config = validate_config(extraction_mode, extraction_expression)
     monitor = Monitor(
         name=name,
         url=_validate_url(url, settings),
         url_revision=1,
+        extraction_mode=config.mode,
+        extraction_expression=config.expression,
         check_interval_seconds=_validate_interval(check_interval_seconds, settings),
         is_active=True,
         created_at=now,
@@ -96,6 +112,8 @@ async def update_monitor(
     name: str | None = None,
     url: str | None = None,
     check_interval_seconds: int | None = None,
+    extraction_mode: ExtractionMode | None = None,
+    extraction_expression: str | None = None,
     settings: Settings,
     now: datetime | None = None,
 ) -> Monitor:
@@ -107,6 +125,8 @@ async def update_monitor(
     new_url = _validate_url(url, settings) if url is not None else None
     if check_interval_seconds is not None:
         _validate_interval(check_interval_seconds, settings)
+    current = ExtractionConfig(monitor.extraction_mode, monitor.extraction_expression)
+    config = _new_extraction_config(current, extraction_mode, extraction_expression)
 
     if name is not None:
         monitor.name = name
@@ -114,17 +134,18 @@ async def update_monitor(
     url_changed = new_url is not None and new_url != monitor.url
     if new_url is not None and url_changed:
         monitor.url = new_url
-        monitor.url_revision += 1
-        monitor.last_status = MonitorStatus.PENDING
-        monitor.last_error = None
-        monitor.last_success_at = None
-        if monitor.is_active:
-            monitor.next_check_at = now  # new baseline: check right away
+    config_changed = config != current
+    if config_changed:
+        monitor.extraction_mode = config.mode
+        monitor.extraction_expression = config.expression
+    new_baseline = url_changed or config_changed
+    if new_baseline:
+        _start_new_baseline(monitor, now)
 
     if check_interval_seconds is not None:
         monitor.check_interval_seconds = check_interval_seconds
-        # A URL change already scheduled an immediate check; don't push it back.
-        if monitor.is_active and not url_changed and monitor.last_attempt_at is not None:
+        # A new baseline already scheduled an immediate check; don't push it back.
+        if monitor.is_active and not new_baseline and monitor.last_attempt_at is not None:
             monitor.next_check_at = max(
                 now, monitor.last_attempt_at + timedelta(seconds=check_interval_seconds)
             )
@@ -132,6 +153,31 @@ async def update_monitor(
     monitor.updated_at = now
     await session.commit()
     return monitor
+
+
+def _new_extraction_config(
+    current: ExtractionConfig, mode: ExtractionMode | None, expression: str | None
+) -> ExtractionConfig:
+    """The settings after an edit (validated). Nothing sent: unchanged."""
+    if mode is None and expression is None:
+        return current
+    new_mode = mode if mode is not None else current.mode
+    if expression is None and needs_expression(new_mode):
+        if new_mode != current.mode:
+            # The old expression was written for another mode: never reuse it.
+            raise ValidationFailedError(f"“{label(new_mode)}” needs an expression")
+        expression = current.expression
+    return validate_config(new_mode, expression)
+
+
+def _start_new_baseline(monitor: Monitor, now: datetime) -> None:
+    """What is compared changed: the next successful check is a new baseline."""
+    monitor.url_revision += 1
+    monitor.last_status = MonitorStatus.PENDING
+    monitor.last_error = None
+    monitor.last_success_at = None
+    if monitor.is_active:
+        monitor.next_check_at = now  # new baseline: check right away
 
 
 async def pause_monitor(

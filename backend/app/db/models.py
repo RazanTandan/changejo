@@ -35,6 +35,7 @@ from app.db.base import Base, UTCDateTime, utcnow
 NAME_MAX_LENGTH = 200
 URL_MAX_LENGTH = 8192  # hard ceiling; the configured APP_MAX_URL_LENGTH is lower
 ERROR_MESSAGE_MAX_LENGTH = 500
+EXPRESSION_MAX_LENGTH = 1000  # CSS selector, XPath, or JSONPath
 
 
 class MonitorStatus(enum.StrEnum):
@@ -52,9 +53,39 @@ class CheckRunStatus(enum.StrEnum):
     FAILED = "failed"
 
 
-def _in_values(column: str, enum_cls: type[enum.StrEnum]) -> str:
-    values = ", ".join(f"'{member.value}'" for member in enum_cls)
-    return f"{column} IN ({values})"
+class ExtractionMode(enum.StrEnum):
+    """Which part of the response a monitor compares (see services/extraction_config.py)."""
+
+    HTML_FULL_PAGE = "html_full_page"  # V1 behavior and the default
+    HTML_CSS_SELECTOR = "html_css_selector"
+    HTML_XPATH = "html_xpath"
+    JSON_FULL = "json_full"
+    JSON_PATH = "json_path"
+
+
+# Modes that need an expression (selector or path); the others must have none.
+EXPRESSION_MODES = frozenset(
+    {ExtractionMode.HTML_CSS_SELECTOR, ExtractionMode.HTML_XPATH, ExtractionMode.JSON_PATH}
+)
+
+
+def _in_values(column: str, values: type[enum.StrEnum] | frozenset[ExtractionMode]) -> str:
+    listed = ", ".join(f"'{member.value}'" for member in values)
+    return f"{column} IN ({listed})"
+
+
+def _extraction_constraints() -> tuple[CheckConstraint, CheckConstraint]:
+    """Valid mode, and an expression exactly when the mode needs one."""
+    return (
+        CheckConstraint(
+            _in_values("extraction_mode", ExtractionMode), name="extraction_mode_valid"
+        ),
+        CheckConstraint(
+            f"({_in_values('extraction_mode', EXPRESSION_MODES)})"
+            " = (extraction_expression IS NOT NULL)",
+            name="extraction_expression_matches_mode",
+        ),
+    )
 
 
 class Monitor(Base):
@@ -63,6 +94,7 @@ class Monitor(Base):
         CheckConstraint("check_interval_seconds > 0", name="interval_positive"),
         CheckConstraint(_in_values("last_status", MonitorStatus), name="last_status_valid"),
         CheckConstraint("url_revision >= 1", name="url_revision_positive"),
+        *_extraction_constraints(),
         # Scheduler query: active monitors whose next check is due.
         Index("ix_monitors_due", "is_active", "next_check_at"),
     )
@@ -70,9 +102,17 @@ class Monitor(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True)
     name: Mapped[str] = mapped_column(String(NAME_MAX_LENGTH))
     url: Mapped[str] = mapped_column(String(URL_MAX_LENGTH))
-    # Incremented whenever the URL is edited. Only observations with the
-    # current revision are compared, so a new URL always starts a new baseline.
+    # Incremented whenever what is compared changes: the URL or the extraction
+    # settings. Only observations with the current revision are compared, so
+    # such an edit always starts a new baseline. (The name is from V1, when only
+    # the URL could change; it is kept for API compatibility.)
     url_revision: Mapped[int] = mapped_column(Integer, default=1)
+    extraction_mode: Mapped[ExtractionMode] = mapped_column(
+        String(30),
+        default=ExtractionMode.HTML_FULL_PAGE,
+        server_default=ExtractionMode.HTML_FULL_PAGE.value,
+    )
+    extraction_expression: Mapped[str | None] = mapped_column(String(EXPRESSION_MAX_LENGTH))
     check_interval_seconds: Mapped[int] = mapped_column(Integer)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True)
 
@@ -104,6 +144,7 @@ class Observation(Base):
         # Lets change_events reference (monitor_id, id) so both observations in
         # a change are guaranteed by the database to belong to the same monitor.
         UniqueConstraint("monitor_id", "id"),
+        *_extraction_constraints(),
         Index("ix_observations_latest", "monitor_id", "url_revision", "fetched_at"),
     )
 
@@ -122,6 +163,17 @@ class Observation(Base):
     content_hash: Mapped[str] = mapped_column(String(64))  # SHA-256 hex digest
     response_bytes: Mapped[int | None] = mapped_column(Integer)
     extractor_version: Mapped[str | None] = mapped_column(String(20))
+    # Snapshot of the monitor's extraction settings that produced this text, so
+    # history stays explainable after the settings change. V1 observations were
+    # all made from the full page (the migration's default says so).
+    extraction_mode: Mapped[ExtractionMode] = mapped_column(
+        String(30),
+        default=ExtractionMode.HTML_FULL_PAGE,
+        server_default=ExtractionMode.HTML_FULL_PAGE.value,
+    )
+    extraction_expression: Mapped[str | None] = mapped_column(String(EXPRESSION_MAX_LENGTH))
+    # Elements/values the expression matched; NULL for full-page/full-JSON modes.
+    match_count: Mapped[int | None] = mapped_column(Integer)
 
     monitor: Mapped[Monitor] = relationship(back_populates="observations")
 

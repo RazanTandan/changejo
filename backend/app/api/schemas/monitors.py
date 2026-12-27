@@ -13,13 +13,29 @@ from pydantic import (
     model_validator,
 )
 
-from app.db.models import NAME_MAX_LENGTH, URL_MAX_LENGTH, MonitorStatus
+from app.db.models import (
+    EXPRESSION_MAX_LENGTH,
+    NAME_MAX_LENGTH,
+    URL_MAX_LENGTH,
+    ExtractionMode,
+    MonitorStatus,
+)
+
+
+def _has_control_characters(value: str) -> bool:
+    # Invisible characters such as NUL, newline, and tab (Unicode "Cc").
+    return any(unicodedata.category(ch) == "Cc" for ch in value)
 
 
 def _no_control_characters(value: str) -> str:
-    # Rejects invisible characters such as NUL, newline, and tab (Unicode "Cc").
-    if any(unicodedata.category(ch) == "Cc" for ch in value):
+    if _has_control_characters(value):
         raise ValueError("Name must not contain control characters such as newlines or tabs")
+    return value
+
+
+def _expression_without_control_characters(value: str) -> str:
+    if _has_control_characters(value):
+        raise ValueError("Expression must be one line, without control characters such as tabs")
     return value
 
 
@@ -33,6 +49,13 @@ MonitorName = Annotated[
 MonitorUrl = Annotated[str, StringConstraints(min_length=1, max_length=URL_MAX_LENGTH)]
 # Configured min/max bounds are enforced in the service; these are hard limits.
 IntervalSeconds = Annotated[int, Field(ge=1, le=10 * 365 * 24 * 3600)]
+# CSS selector, XPath, or JSONPath; which modes need one is checked in the
+# service (services/extraction_config.py), its syntax by the mode's parser.
+ExtractionExpression = Annotated[
+    str,
+    StringConstraints(strip_whitespace=True, min_length=1, max_length=EXPRESSION_MAX_LENGTH),
+    AfterValidator(_expression_without_control_characters),
+]
 
 
 class MonitorCreate(BaseModel):
@@ -41,13 +64,16 @@ class MonitorCreate(BaseModel):
     name: MonitorName
     url: MonitorUrl
     check_interval_seconds: IntervalSeconds
+    extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
+    extraction_expression: ExtractionExpression | None = None
 
 
 class MonitorUpdate(BaseModel):
     """Every field is optional; only the fields you send are changed.
 
-    Changing ``url`` starts a new baseline: the next successful check is not
-    compared with the old page.
+    Changing ``url`` or the extraction settings starts a new baseline: the
+    next successful check is not compared with the old text. Changing
+    ``extraction_mode`` to the whole page clears the expression.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -55,6 +81,8 @@ class MonitorUpdate(BaseModel):
     name: MonitorName | None = None
     url: MonitorUrl | None = None
     check_interval_seconds: IntervalSeconds | None = None
+    extraction_mode: ExtractionMode | None = None
+    extraction_expression: ExtractionExpression | None = None
 
     @model_validator(mode="after")
     def _reject_explicit_null(self) -> Self:
@@ -97,6 +125,8 @@ class MonitorOut(BaseModel):
     name: str
     url: str
     url_revision: int
+    extraction_mode: ExtractionMode
+    extraction_expression: str | None
     check_interval_seconds: int
     is_active: bool
     created_at: datetime

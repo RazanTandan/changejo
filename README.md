@@ -9,6 +9,10 @@ text changes and shows what changed.
 > notifications, backup/restore, and Docker Compose deployment. Verified both natively
 > and with Docker Compose; the final release check (fresh install, acceptance
 > checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
+>
+> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestone 1 adds
+> per-monitor extraction settings (`extraction_mode`, `extraction_expression`); only
+> `html_full_page`, the V1 behavior, is available so far.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -272,8 +276,10 @@ Rules:
 
 - One check per monitor at a time (a second request gets `409 check_in_progress`).
   Paused monitors are not checked (`409 monitor_paused`).
-- Editing the URL starts a new baseline. If the URL is edited *during* a check, that
-  check's result is discarded (`url_changed`). Deleting a monitor during a check saves
+- Editing the URL or the extraction settings (`extraction_mode`,
+  `extraction_expression`) starts a new baseline: text read in a different way is never
+  compared. If either is edited *during* a check, that check's result is discarded
+  (`url_changed`). Each saved text records the settings it was read with. Deleting a monitor during a check saves
   nothing.
 - If the extraction rules change in a new version, the next check starts a new baseline
   rather than reporting a change that is not on the page.
@@ -315,6 +321,10 @@ uv run alembic upgrade head                          # apply migrations
 uv run alembic check                                 # models and migrations in sync?
 uv run alembic revision --autogenerate -m "message"  # create a migration after changing models
 ```
+
+Upgrades keep all data, but an older version of ChangeJo refuses to start on a database
+that a newer one has migrated. **Make a backup before upgrading**; going back to the
+older version means restoring that backup (checks made since then are lost).
 
 ## Backup and restore
 

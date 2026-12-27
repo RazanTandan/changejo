@@ -1,14 +1,17 @@
-"""HTML bytes -> normalized page text + fingerprint.
+"""Response bytes -> normalized text + fingerprint.
 
 The single pipeline used by both the preview and scheduled checks, so a page
-is always processed the same way:
+is always processed the same way. ``process_content`` chooses the extraction
+from the monitor's settings; for the whole page (V1 behavior):
 
     extract_text -> normalize_text -> (bounded length) -> content_hash
 """
 
 from dataclasses import dataclass
 
+from app.db.models import ExtractionMode
 from app.services.extraction import EXTRACTOR_VERSION, extract_text
+from app.services.extraction_config import ExtractionConfig
 from app.services.fingerprint import content_hash
 from app.services.normalization import normalize_text
 
@@ -22,6 +25,20 @@ class PageContent:
     full_length: int  # length of the normalized text before truncation
     encoding: str | None
     extractor_version: str
+    match_count: int | None = None  # elements/values matched; None for whole page/JSON
+
+
+def process_content(
+    body: bytes, charset: str | None, config: ExtractionConfig, *, max_chars: int
+) -> PageContent:
+    """CPU-bound: call via ``asyncio.to_thread`` from async code.
+
+    Never falls back to another mode: a mode this version can't process is an
+    error, not the whole page.
+    """
+    if config.mode == ExtractionMode.HTML_FULL_PAGE:
+        return process_html(body, charset, max_chars=max_chars)
+    raise ValueError(f"Extraction mode {config.mode} is not implemented")
 
 
 def process_html(body: bytes, charset: str | None, *, max_chars: int) -> PageContent:

@@ -5,8 +5,9 @@ import re
 from dataclasses import dataclass
 
 from app.core.config import Settings
-from app.services.content import PageContent, process_html
+from app.services.content import PageContent, process_content
 from app.services.errors import PageFetchError
+from app.services.extraction_config import FULL_PAGE
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
 _NEEDS_JAVASCRIPT = re.compile(
@@ -51,7 +52,11 @@ async def preview_page(url: str, *, fetcher: SafeFetcher, settings: Settings) ->
 
     # HTML parsing is CPU work; run it off the event loop so the API stays responsive.
     content = await asyncio.to_thread(
-        process_html, result.body, result.charset, max_chars=settings.max_extracted_text_chars
+        process_content,
+        result.body,
+        result.charset,
+        FULL_PAGE,
+        max_chars=settings.max_extracted_text_chars,
     )
     return PagePreview(fetch=result, content=content, warnings=_warnings(content, settings))
 

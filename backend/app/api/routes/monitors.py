@@ -59,6 +59,8 @@ async def create_monitor(
         name=body.name,
         url=body.url,
         check_interval_seconds=body.check_interval_seconds,
+        extraction_mode=body.extraction_mode,
+        extraction_expression=body.extraction_expression,
         settings=settings,
     )
     scheduler.wake()  # take the baseline now, not at the next poll
@@ -105,16 +107,21 @@ async def update_monitor(
     settings: SettingsDep,
     scheduler: SchedulerDep,
 ) -> MonitorOut:
-    """Edit name, interval, and/or URL. A URL change starts a new baseline."""
+    """Edit name, interval, URL, and/or extraction settings.
+
+    A URL or extraction settings change starts a new baseline.
+    """
     monitor = await service.update_monitor(
         session,
         monitor_id,
         name=body.name,
         url=body.url,
         check_interval_seconds=body.check_interval_seconds,
+        extraction_mode=body.extraction_mode,
+        extraction_expression=body.extraction_expression,
         settings=settings,
     )
-    scheduler.wake()  # a URL change makes a check due now
+    scheduler.wake()  # a new baseline makes a check due now
     return MonitorOut.model_validate(monitor)
 
 

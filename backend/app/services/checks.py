@@ -7,8 +7,8 @@ A check goes through these steps:
 2. Fetch and process the page with *no* database transaction open (a slow
    website must never block the database).
 3. Compare with the latest successful observation for the monitor's current
-   URL (``url_revision``):
-   - none yet (or extraction rules changed since): ``baseline``;
+   URL and extraction settings (``url_revision``):
+   - none yet (or the extraction rules or settings differ): ``baseline``;
    - same SHA-256 hash: ``unchanged``;
    - different hash: ``changed``, with a diff.
 4. Save (one short write transaction, all or nothing): the run's outcome, a
@@ -23,9 +23,10 @@ the IDs of monitors being checked in memory. That is enough because V1 runs a
 single backend process; runs left ``running`` by a crash are marked failed at
 startup (``recover_interrupted_runs``).
 
-Edits during a check: if the URL was changed while the page was being
-fetched, the result belongs to the old URL and is discarded (the run is
-recorded as failed with code ``url_changed``). If the monitor was deleted,
+Edits during a check: if the URL or the extraction settings were changed
+while the page was being fetched, the result belongs to the old settings and
+is discarded (the run is recorded as failed with code ``url_changed``, a name
+kept from V1). If the monitor was deleted,
 nothing is saved. If it was paused, the result is saved but no next check is
 scheduled.
 
@@ -66,9 +67,10 @@ from app.db.models import (
     Observation,
 )
 from app.db.session import begin_write
-from app.services.content import PageContent, process_html
+from app.services.content import PageContent, process_content
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
+from app.services.extraction_config import ExtractionConfig
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
@@ -104,6 +106,7 @@ class _Started:
     monitor_id: int
     url: str
     url_revision: int
+    config: ExtractionConfig
     started_at: datetime
 
 
@@ -113,6 +116,7 @@ class _Previous:
     content_hash: str
     extracted_text: str
     extractor_version: str | None
+    config: ExtractionConfig
 
 
 class CheckRunner:
@@ -240,16 +244,17 @@ class CheckRunner:
         try:
             fetched = await self._fetcher.fetch(started.url)
             content = await asyncio.to_thread(
-                process_html,
+                process_content,
                 fetched.body,
                 fetched.charset,
+                started.config,
                 max_chars=self._settings.max_extracted_text_chars,
             )
             previous = await self._latest_observation(started)
             diff = None
             if (
                 previous is not None
-                and _comparable(previous, content)
+                and _comparable(previous, content, started.config)
                 and previous.content_hash != content.content_hash
             ):
                 # Diffing is CPU work on up to two large texts: off the event loop.
@@ -294,7 +299,8 @@ class CheckRunner:
             session.add(run)
             monitor.last_attempt_at = now
             await session.commit()
-            return _Started(run.id, monitor_id, monitor.url, monitor.url_revision, now)
+            config = ExtractionConfig(monitor.extraction_mode, monitor.extraction_expression)
+            return _Started(run.id, monitor_id, monitor.url, monitor.url_revision, config, now)
 
     async def _latest_observation(self, started: _Started) -> _Previous | None:
         async with self._sessionmaker() as session:
@@ -309,7 +315,13 @@ class CheckRunner:
             )
             if obs is None:
                 return None
-            return _Previous(obs.id, obs.content_hash, obs.extracted_text, obs.extractor_version)
+            return _Previous(
+                obs.id,
+                obs.content_hash,
+                obs.extracted_text,
+                obs.extractor_version,
+                ExtractionConfig(obs.extraction_mode, obs.extraction_expression),
+            )
 
     async def _finish(
         self,
@@ -342,11 +354,13 @@ class CheckRunner:
             # In these two cases only the run is recorded: the monitor's status
             # and schedule are left alone (they don't describe the website).
             if monitor.url_revision != started.url_revision:
-                # The result is for the old URL; the new URL keeps its own state.
+                # The result is for the old URL or settings; the new ones keep
+                # their own state.
                 run.status = CheckRunStatus.FAILED
                 run.error_code = ERROR_URL_CHANGED
                 run.error_message = (
-                    "The monitor's URL was changed during this check; the result was discarded"
+                    "The monitor's URL or extraction settings were changed during this "
+                    "check; the result was discarded"
                 )
                 await session.commit()
                 return run
@@ -393,7 +407,7 @@ async def _save_success(
     monitor.last_success_at = now
     monitor.last_error = None
 
-    comparable = previous is not None and _comparable(previous, content)
+    comparable = previous is not None and _comparable(previous, content, started.config)
     if previous is not None and comparable and previous.content_hash == content.content_hash:
         run.status = CheckRunStatus.UNCHANGED
         run.observation_id = previous.id
@@ -413,6 +427,9 @@ async def _save_success(
         content_hash=content.content_hash,
         response_bytes=fetched.response_bytes,
         extractor_version=content.extractor_version,
+        extraction_mode=started.config.mode,
+        extraction_expression=started.config.expression,
+        match_count=content.match_count,
     )
     session.add(observation)
     await session.flush()  # assigns observation.id
@@ -435,15 +452,18 @@ async def _save_success(
             )
         )
     else:
-        # First success for this URL, or the extraction rules changed since the
-        # last observation (text made by different rules would differ even
-        # though the page did not): this observation is the new baseline.
+        # First success for this URL and settings, or the extraction rules or
+        # settings differ from the last observation's (text made differently
+        # would differ even though the page did not): this is the new baseline.
         run.status = CheckRunStatus.BASELINE
         monitor.last_status = MonitorStatus.UNCHANGED
 
 
-def _comparable(previous: _Previous, content: PageContent) -> bool:
-    return previous.extractor_version == content.extractor_version
+def _comparable(previous: _Previous, content: PageContent, config: ExtractionConfig) -> bool:
+    """Only text made by the same rules from the same part of the response is
+    compared. (A settings edit also increments ``url_revision``; this check is
+    a second line of defence.)"""
+    return previous.extractor_version == content.extractor_version and previous.config == config
 
 
 def _bounded(message: str) -> str:

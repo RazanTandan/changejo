@@ -35,12 +35,17 @@ export interface ApiErrorBody {
 
 export type MonitorStatus = "pending" | "unchanged" | "changed" | "failed";
 export type CheckRunStatus = "running" | "baseline" | "unchanged" | "changed" | "failed";
+/** Which part of the response a monitor compares (V2). */
+export type ExtractionMode =
+  "html_full_page" | "html_css_selector" | "html_xpath" | "json_full" | "json_path";
 
 export interface Monitor {
   id: number;
   name: string;
   url: string;
   url_revision: number;
+  extraction_mode: ExtractionMode;
+  extraction_expression: string | null;
   check_interval_seconds: number;
   is_active: boolean;
   created_at: string;
@@ -101,6 +106,9 @@ export interface ObservationSummary {
   text_truncated: boolean;
   response_bytes: number | null;
   extractor_version: string | null;
+  extraction_mode: ExtractionMode;
+  extraction_expression: string | null;
+  match_count: number | null;
 }
 
 export interface Observation extends ObservationSummary {
