@@ -1,7 +1,10 @@
 # ChangeJo — agent guide
 
-The full V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md` (kept locally by the founder, not in git). Read it before
-starting a milestone. Build V1 only; it is the source of truth for scope and security.
+The V1 specification is `PROJECT_MASTER_HANDOFF_V1_TO_V3.md`; the V2/V3 specification is
+`V2_V3_PRODUCT_ROADMAP.md`. Both are kept locally by the founder, not in git. V1 is complete
+(`docs/v1-release-report.md`). Build V2 only; start V3 only after V2 passes its acceptance
+criteria and the founder approves. Read the relevant specification before starting a
+milestone; it is the source of truth for scope and security, together with the decisions below.
 
 ## Founder decisions (beyond the handoff)
 
