@@ -93,6 +93,8 @@ class ObservationOut(ObservationSummary):
     comparison_text: str | None
     # The settings version's ignore rules and what each removed from this text.
     ignore_rules: list[IgnoreRuleResult]
+    # Letter case was ignored: the compared text is in lower case.
+    ignore_case: bool
 
 
 class ChangeSummary(BaseModel):

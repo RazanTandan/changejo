@@ -18,6 +18,9 @@ Steps, in order:
 
 ``normalize_text`` is idempotent: normalizing twice gives the same result.
 
+``fold_case`` is the optional "ignore letter case" step (V3, off by
+default): applied to the comparison text only, never to the saved text.
+
 These rules are the **standard normalization, version ``text-1``** (V3). Saved
 versions record the version their text was made with, so the rules must never
 change in place: a change of rules means a new version (``text-2``), and texts
@@ -57,3 +60,15 @@ def _clean_char(ch: str) -> str:
     if category in ("Zl", "Zp"):  # Unicode line/paragraph separators
         return "\n"
     return ch
+
+
+def fold_case(text: str) -> str:
+    """``text`` with letter case removed, for comparing only ("ignore letter case").
+
+    ``str.casefold`` is the Unicode case folding meant for caseless matching
+    (stronger than ``lower()``: "Straße" and "STRASSE" both become "strasse").
+    It only changes letters: digits, punctuation, spaces and line breaks are
+    kept, so numbers, dates, prices and line order still count. NFC is applied
+    again because folding can leave a letter and its accent uncomposed.
+    """
+    return unicodedata.normalize("NFC", text.casefold())

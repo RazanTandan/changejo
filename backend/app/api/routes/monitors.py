@@ -27,6 +27,7 @@ from app.api.schemas.monitors import (
 from app.db.models import ComparisonConfig, Monitor
 from app.services import history
 from app.services import monitors as service
+from app.services.comparison import ComparisonOptions, options_from_json, validate_options
 from app.services.comparison_configs import current_configs
 from app.services.extraction_config import validate_config
 from app.services.ignore_rules import validate_rules
@@ -47,7 +48,7 @@ router = APIRouter(
 
 MonitorId = Annotated[int, Path(ge=1)]
 
-_CURRENT_SETTINGS = {"settings_version", "ignore_rules"}
+_CURRENT_SETTINGS = {"settings_version", "ignore_rules", "ignore_case"}
 
 
 def _monitor_out(monitor: Monitor, config: ComparisonConfig | None) -> MonitorOut:
@@ -60,6 +61,7 @@ def _monitor_out(monitor: Monitor, config: ComparisonConfig | None) -> MonitorOu
         **own,
         settings_version=config.version if config is not None else None,
         ignore_rules=[IgnoreRuleOut(**rule) for rule in config.ignore_rules] if config else [],
+        ignore_case=options_from_json(config.normalization).ignore_case if config else False,
     )
 
 
@@ -97,6 +99,7 @@ async def create_monitor(
         extraction_mode=body.extraction_mode,
         extraction_expression=body.extraction_expression,
         ignore_rules=to_rules(body.ignore_rules) or (),
+        options=ComparisonOptions(ignore_case=body.ignore_case),
         settings=settings,
     )
     scheduler.wake()  # take the baseline now, not at the next poll
@@ -119,11 +122,19 @@ async def preview(
     """
     config = validate_config(body.extraction_mode, body.extraction_expression)
     rules = validate_rules(config.mode, to_rules(body.ignore_rules) or ())
+    options = validate_options(config.mode, ComparisonOptions(ignore_case=body.ignore_case))
     result = await preview_page(
-        body.url, config, rules, fetcher=fetcher, extraction=extraction, settings=settings
+        body.url,
+        config,
+        rules,
+        options,
+        fetcher=fetcher,
+        extraction=extraction,
+        settings=settings,
     )
     text = result.content.text
     compared = result.content.comparison_text
+    raw = result.content.raw_text if result.content.raw_text is not None else text
     return PreviewResponse(
         requested_url=result.fetch.requested_url,
         final_url=result.fetch.final_url,
@@ -143,8 +154,11 @@ async def preview(
             IgnoreRuleResult(kind=rule.kind, expression=rule.expression, match_count=count)
             for rule, count in zip(rules, result.content.ignore_counts, strict=True)
         ],
+        ignore_case=options.ignore_case,
         comparison_text=None if compared == text else compared[:PREVIEW_TEXT_CHARS],
         comparison_text_length=len(compared),
+        raw_text=None if raw == text else raw[:PREVIEW_TEXT_CHARS],
+        raw_text_length=len(raw),
         warnings=result.warnings,
     )
 
@@ -175,6 +189,7 @@ async def update_monitor(
         extraction_mode=body.extraction_mode,
         extraction_expression=body.extraction_expression,
         ignore_rules=to_rules(body.ignore_rules),
+        ignore_case=body.ignore_case,
         settings=settings,
     )
     scheduler.wake()  # a new baseline makes a check due now

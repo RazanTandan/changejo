@@ -1,10 +1,11 @@
 "use client";
 
-// Ignore rules (V3): parts of what a monitor watches that are left out of the
-// comparison, such as a timestamp or a visitor counter. Rules are listed,
-// added and removed here, previewed against the live page, and saved after a
-// confirmation (a change of rules starts a new baseline).
-// Backend rules: app/services/ignore_rules.py.
+// What is compared (V3): the ignore rules (parts of what a monitor watches that
+// are left out of the comparison, such as a timestamp or a visitor counter)
+// and the comparison options ("ignore letter case", web pages only). They are
+// edited together here, previewed against the live page, and saved after a
+// confirmation (a change starts a new baseline).
+// Backend rules: app/services/ignore_rules.py, app/services/comparison.py.
 
 import { useState } from "react";
 
@@ -25,24 +26,32 @@ import {
 } from "@/lib/extraction";
 import type { IgnoreRule, IgnoreRuleKind, Monitor, PreviewResponse } from "@/types/api";
 
+/** What the form saves (one PATCH). */
+export interface ComparisonSettings {
+  ignore_rules: IgnoreRule[];
+  ignore_case: boolean;
+}
+
 type Preview =
   | { kind: "idle" }
   | { kind: "loading" }
   | { kind: "ok"; result: PreviewResponse }
   | { kind: "error"; message: string };
 
-export function IgnoreRulesForm({
+export function ComparisonForm({
   monitor,
   busy,
   onSave,
 }: {
   monitor: Monitor;
   busy: boolean;
-  /** Saves the new list (PATCH); resolves when done, whatever the outcome. */
-  onSave: (rules: IgnoreRule[]) => Promise<void>;
+  /** Saves the new settings (PATCH); resolves when done, whatever the outcome. */
+  onSave: (settings: ComparisonSettings) => Promise<void>;
 }) {
   const kinds = ruleKinds(monitor.extraction_mode);
+  const json = isJson(monitor.extraction_mode);
   const [rules, setRules] = useState<IgnoreRule[]>(monitor.ignore_rules);
+  const [ignoreCase, setIgnoreCase] = useState(monitor.ignore_case);
   const [kind, setKind] = useState<IgnoreRuleKind>(kinds[0]);
   const [expression, setExpression] = useState("");
   const [preview, setPreview] = useState<Preview>({ kind: "idle" });
@@ -51,13 +60,18 @@ export function IgnoreRulesForm({
   const draft = expression.trim();
   const duplicate = rules.some((rule) => rule.kind === kind && rule.expression === draft);
   const full = rules.length >= MAX_IGNORE_RULES;
-  const unchanged = sameRules(rules, monitor.ignore_rules);
+  const unchanged = sameRules(rules, monitor.ignore_rules) && ignoreCase === monitor.ignore_case;
   const examples = RULE_EXAMPLES[kind];
-  const what = isJson(monitor.extraction_mode) ? "values" : "elements";
+  const what = json ? "values" : "elements";
 
   function update(next: IgnoreRule[]) {
     setRules(next);
     setPreview({ kind: "idle" });
+  }
+
+  function undo() {
+    update(monitor.ignore_rules);
+    setIgnoreCase(monitor.ignore_case);
   }
 
   function add() {
@@ -73,6 +87,7 @@ export function IgnoreRulesForm({
         url: monitor.url,
         ...watchSettings(monitor.extraction_mode, monitor.extraction_expression ?? ""),
         ignore_rules: rules,
+        ignore_case: ignoreCase,
       });
       setPreview({ kind: "ok", result });
     } catch (error) {
@@ -83,18 +98,19 @@ export function IgnoreRulesForm({
   return (
     <form
       className="stack url-change"
-      aria-labelledby="rules-title"
+      aria-labelledby="compared-title"
       onSubmit={(event) => {
         event.preventDefault();
         if (!unchanged) setConfirming(true);
       }}
     >
-      <h3 id="rules-title">Ignore parts of what is watched</h3>
+      <h3 id="compared-title">What is compared</h3>
+      <h4>Ignore rules</h4>
       <p className="muted small">
         Leave out details that change all the time, such as a timestamp, a visitor counter or an ad.
         Rules only remove {what} <em>inside</em> what is watched, and every check shows how many
         each rule removed. A broad rule can hide real changes: preview before saving. Changing the
-        rules starts a <strong>new baseline</strong>.
+        rules or the letter case option starts a <strong>new baseline</strong>.
       </p>
 
       {rules.length > 0 ? (
@@ -169,15 +185,43 @@ export function IgnoreRulesForm({
         </ul>
       </div>
 
+      <h4>Letter case</h4>
+      {json ? (
+        <p className="muted small">
+          JSON values are data: they are always compared exactly, letter case included.
+        </p>
+      ) : (
+        <>
+          <label className="checkbox">
+            <input
+              type="checkbox"
+              checked={ignoreCase}
+              onChange={(event) => {
+                setIgnoreCase(event.target.checked);
+                setPreview({ kind: "idle" });
+              }}
+              aria-describedby="case-help"
+            />
+            Ignore letter case
+          </label>
+          <p id="case-help" className="muted small">
+            “Sold out” and “SOLD OUT” then count as the same, so a change of letter case alone is
+            never reported. Numbers, dates, prices, punctuation and line order still count. The
+            saved text keeps its letters as they were; the compared text and the diffs are shown in
+            lower case. Off by default.
+          </p>
+        </>
+      )}
+
       <div className="actions">
         <button type="button" onClick={runPreview} disabled={preview.kind === "loading"}>
-          {preview.kind === "loading" ? "Fetching…" : "Preview with these rules"}
+          {preview.kind === "loading" ? "Fetching…" : "Preview with these settings"}
         </button>
         <button type="submit" disabled={busy || unchanged}>
-          Save ignore rules…
+          Save comparison settings…
         </button>
         {!unchanged && (
-          <button type="button" onClick={() => update(monitor.ignore_rules)} disabled={busy}>
+          <button type="button" onClick={undo} disabled={busy}>
             Undo changes
           </button>
         )}
@@ -193,22 +237,27 @@ export function IgnoreRulesForm({
 
       <ConfirmDialog
         open={confirming}
-        title="Save the ignore rules and start a new baseline?"
-        confirmLabel="Save ignore rules"
+        title="Save the comparison settings and start a new baseline?"
+        confirmLabel="Save comparison settings"
         busy={busy}
         onConfirm={() => {
-          void onSave(rules).finally(() => setConfirming(false));
+          void onSave({ ignore_rules: rules, ignore_case: ignoreCase }).finally(() =>
+            setConfirming(false),
+          );
         }}
         onCancel={() => setConfirming(false)}
       >
         <p>
-          {rules.length === 0
-            ? "All ignore rules will be removed: everything watched will be compared."
-            : `${rules.length} ignore rule${rules.length === 1 ? "" : "s"} will apply.`}
+          {rules.length > 0
+            ? `${rules.length} ignore rule${rules.length === 1 ? "" : "s"} will apply.`
+            : monitor.ignore_rules.length > 0
+              ? "All ignore rules will be removed: everything watched will be compared."
+              : "No ignore rules: everything watched will be compared."}
+          {!json && (ignoreCase ? " Letter case will be ignored." : " Letter case will count.")}
         </p>
         <p>
           The next successful check becomes the new baseline. It will not be compared with the text
-          saved under the old rules, so no change is reported for it. Existing history is kept.
+          saved under the old settings, so no change is reported for it. Existing history is kept.
         </p>
       </ConfirmDialog>
     </form>

@@ -74,6 +74,12 @@ export function ChangeView({ id }: { id: string }) {
         </Notice>
       )}
       <h2>What changed</h2>
+      {c.current_observation.ignore_case && (
+        <Notice tone="info">
+          This monitor ignores letter case, so the changes are shown in lower case. The full text
+          below keeps its letters as they were.
+        </Notice>
+      )}
       <p className="muted small">
         <span className="count-added">+ added lines</span> ·{" "}
         <span className="count-removed">− removed lines</span> · unmarked lines are unchanged
@@ -155,6 +161,12 @@ export function ObservationView({ id }: { id: string }) {
             </dd>
           </>
         )}
+        {o.ignore_case && (
+          <>
+            <dt>Letter case</dt>
+            <dd>ignored (compared in lower case)</dd>
+          </>
+        )}
         <dt>Fingerprint</dt>
         <dd className="mono break">{o.content_hash}</dd>
       </dl>
@@ -162,8 +174,9 @@ export function ObservationView({ id }: { id: string }) {
       {o.comparison_text !== null && (
         <details className="card">
           <summary>
-            What was compared ({formatCount(o.comparison_text.length)} characters, without what the
-            ignore rules removed)
+            What was compared ({formatCount(o.comparison_text.length)} characters
+            {o.ignore_rules.length > 0 && ", without what the ignore rules removed"}
+            {o.ignore_case && ", in lower case"})
           </summary>
           <TextBlock text={o.comparison_text} label="Compared text" />
         </details>

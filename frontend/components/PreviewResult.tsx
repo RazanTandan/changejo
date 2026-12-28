@@ -65,12 +65,35 @@ export function PreviewResult({ result }: { result: PreviewResponse }) {
             </dd>
           </>
         )}
+        {result.ignore_case && (
+          <>
+            <dt>Letter case</dt>
+            <dd>ignored (compared in lower case)</dd>
+          </>
+        )}
       </dl>
       {result.warnings.map((warning) => (
         <Notice key={warning} tone="warning">
           {warning}
         </Notice>
       ))}
+      {result.raw_text !== null && (
+        <details className="card">
+          <summary>
+            {json ? "The response as received" : "The text before the standard clean-up"} (
+            {formatCount(result.raw_text_length)} characters)
+          </summary>
+          <p className="muted small">
+            {json
+              ? "Below it is written as canonical JSON: keys sorted, two-space indentation, arrays in their order. Values and types are never changed."
+              : "Below it is cleaned up: line endings, non-breaking and repeated spaces, invisible characters and extra blank lines are made uniform. Words, numbers, dates, prices, punctuation and line order are never changed."}
+          </p>
+          <TextBlock
+            text={result.raw_text}
+            label={json ? "Response as received" : "Text before clean-up"}
+          />
+        </details>
+      )}
       <h3>Text that will be monitored</h3>
       {result.text ? (
         <TextBlock text={result.text} label={json ? "Extracted JSON" : "Extracted page text"} />
@@ -87,9 +110,13 @@ export function PreviewResult({ result }: { result: PreviewResponse }) {
         <>
           <h3>Text that will be compared</h3>
           <p className="muted small">
-            The text above without what the ignore rules remove (
-            {formatCount(result.comparison_text_length)} characters). Only this is compared, so
-            changes in the removed parts are never reported.
+            The text above
+            {result.ignore_rules.length > 0 && " without what the ignore rules remove"}
+            {result.ignore_case && ", in lower case"} ({formatCount(result.comparison_text_length)}{" "}
+            characters). Only this is compared
+            {result.ignore_rules.length > 0 &&
+              ", so changes in the removed parts are never reported"}
+            {result.ignore_case && "; a change of letter case alone is not a change"}.
           </p>
           {result.comparison_text ? (
             <TextBlock text={result.comparison_text} label="Compared text" />

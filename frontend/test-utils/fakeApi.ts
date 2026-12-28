@@ -56,6 +56,7 @@ export function monitor(overrides: Record<string, unknown> = {}) {
     retry_attempt: 0,
     settings_version: 1,
     ignore_rules: [],
+    ignore_case: false,
     ...overrides,
   };
 }

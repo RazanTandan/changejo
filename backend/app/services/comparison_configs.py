@@ -22,6 +22,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ComparisonConfig, Monitor
+from app.services.comparison import NO_OPTIONS, ComparisonOptions, options_to_json
 from app.services.ignore_rules import Rules, rules_to_json
 
 logger = logging.getLogger(__name__)
@@ -59,10 +60,15 @@ async def current_configs(
 
 
 async def add_config_version(
-    session: AsyncSession, monitor: Monitor, now: datetime, ignore_rules: Rules = ()
+    session: AsyncSession,
+    monitor: Monitor,
+    now: datetime,
+    ignore_rules: Rules = (),
+    options: ComparisonOptions = NO_OPTIONS,
 ) -> ComparisonConfig:
     """Record the monitor's current extraction settings, with ``ignore_rules``
-    (already validated for them), as its next version.
+    and the comparison ``options`` (both already validated for them), as its
+    next version.
 
     The monitor must have been flushed (it needs its ID).
     """
@@ -75,7 +81,7 @@ async def add_config_version(
         extraction_mode=monitor.extraction_mode,
         extraction_expression=monitor.extraction_expression,
         ignore_rules=rules_to_json(ignore_rules),
-        normalization={},
+        normalization=options_to_json(options),
         created_at=now,
     )
     session.add(config)
@@ -92,7 +98,8 @@ async def current_config(
     are not the monitor's (which only a bug or a hand-edited database can
     cause), a new version is recorded rather than comparing with the wrong
     settings: the next check then starts a new baseline. It has no ignore
-    rules (the old ones may not suit the settings): nothing is hidden.
+    rules and no options (the old ones may not suit the settings): nothing is
+    hidden.
     """
     config = await latest_config(session, monitor.id)
     if config is not None and (

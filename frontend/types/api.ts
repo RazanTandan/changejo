@@ -77,9 +77,11 @@ export interface Monitor {
   last_error: string | null;
   /** Retries done for the current scheduled check (V2); then next_check_at is the retry. */
   retry_attempt: number;
-  /** V3: the current settings version and its ignore rules. */
+  /** V3: the current settings version, its ignore rules and options. */
   settings_version: number | null;
   ignore_rules: IgnoreRule[];
+  /** Compare without letter case (web pages only). */
+  ignore_case: boolean;
 }
 
 export interface Page<T> {
@@ -108,8 +110,13 @@ export interface PreviewResponse {
   /** V3: what each ignore rule removed, and the text that would be compared
    * (null when it is the same as text). Untrusted: display as plain text. */
   ignore_rules: IgnoreRuleResult[];
+  ignore_case: boolean;
   comparison_text: string | null;
   comparison_text_length: number;
+  /** The text before the standard normalization (web pages) or the response
+   * as received (JSON); null when the same as text. Untrusted: plain text. */
+  raw_text: string | null;
+  raw_text_length: number;
   warnings: string[];
 }
 
@@ -186,6 +193,8 @@ export interface Observation extends ObservationSummary {
   comparison_text: string | null;
   /** The settings version's ignore rules and what each removed from this text. */
   ignore_rules: IgnoreRuleResult[];
+  /** Letter case was ignored: the compared text is in lower case. */
+  ignore_case: boolean;
 }
 
 export interface ChangeSummary {

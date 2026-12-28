@@ -11,6 +11,7 @@ from dataclasses import dataclass
 
 from app.core.config import Settings
 from app.db.models import ExtractionMode
+from app.services.comparison import NO_OPTIONS, ComparisonOptions
 from app.services.content import PageContent
 from app.services.errors import PageFetchError, ServiceError
 from app.services.extraction_config import ExtractionConfig, accepts
@@ -92,19 +93,23 @@ async def preview_page(
     url: str,
     config: ExtractionConfig,
     rules: Rules = (),
+    options: ComparisonOptions = NO_OPTIONS,
     *,
     fetcher: SafeFetcher,
     extraction: ExtractionRunner,
     settings: Settings,
 ) -> PagePreview:
-    """``config`` and ``rules`` must already be validated (``validate_config``,
-    ``validate_rules``)."""
+    """``config``, ``rules`` and ``options`` must already be validated
+    (``validate_config``, ``validate_rules``, ``validate_options``). The
+    content includes the text before normalization (``raw_text``)."""
     try:
         result = await fetcher.fetch(url, accept=accepts(config.mode))
     except FetchError as exc:
         raise PageFetchError(exc.code, exc.message) from exc
     try:
-        content = await extraction.run(result.body, result.charset, config, rules)
+        content = await extraction.run(
+            result.body, result.charset, config, rules, options, keep_raw=True
+        )
     except ExtractionError as exc:
         raise PreviewExtractionError(exc.code, exc.message) from exc
     if config.mode == ExtractionMode.HTML_FULL_PAGE:

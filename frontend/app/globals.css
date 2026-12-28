@@ -72,7 +72,8 @@ body {
 
 h1,
 h2,
-h3 {
+h3,
+h4 {
   line-height: 1.25;
   margin: 0;
 }
@@ -87,6 +88,10 @@ h2 {
 
 h3 {
   font-size: 1rem;
+}
+
+h4 {
+  font-size: 0.95rem;
 }
 
 p {
@@ -269,6 +274,18 @@ button:disabled {
 label {
   font-weight: 600;
   margin-bottom: -0.6rem;
+}
+
+/* A checkbox with its label text beside it (V3: "Ignore letter case"). */
+label.checkbox {
+  display: flex;
+  gap: 0.5rem;
+  align-items: center;
+  margin-bottom: 0;
+}
+
+label.checkbox input {
+  width: auto;
 }
 
 input,

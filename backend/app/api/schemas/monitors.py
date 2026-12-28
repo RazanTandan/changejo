@@ -98,13 +98,16 @@ class MonitorCreate(BaseModel):
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
     extraction_expression: ExtractionExpression | None = None
     ignore_rules: IgnoreRules = []
+    # V3: compare without letter case ("Sold out" = "SOLD OUT"). Web pages
+    # only; changing it starts a new baseline.
+    ignore_case: bool = False
 
 
 class MonitorUpdate(BaseModel):
     """Every field is optional; only the fields you send are changed.
 
-    Changing ``url``, the extraction settings or ``ignore_rules`` starts a
-    new baseline: the next successful check is not compared with the old
+    Changing ``url``, the extraction settings, ``ignore_rules`` or
+    ``ignore_case`` starts a new baseline: the next successful check is not compared with the old
     text. Changing ``extraction_mode`` to the whole page clears the
     expression. ``ignore_rules`` replaces the whole list (``[]`` removes all).
     """
@@ -117,6 +120,7 @@ class MonitorUpdate(BaseModel):
     extraction_mode: ExtractionMode | None = None
     extraction_expression: ExtractionExpression | None = None
     ignore_rules: IgnoreRules | None = None
+    ignore_case: bool | None = None
 
     @model_validator(mode="after")
     def _reject_explicit_null(self) -> Self:
@@ -134,6 +138,7 @@ class PreviewRequest(BaseModel):
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
     extraction_expression: ExtractionExpression | None = None
     ignore_rules: IgnoreRules = []
+    ignore_case: bool = False
 
 
 class PreviewResponse(BaseModel):
@@ -161,8 +166,14 @@ class PreviewResponse(BaseModel):
     # like ``text``); null when it is the same as ``text`` (no rules, or
     # nothing matched).
     ignore_rules: list[IgnoreRuleResult]
+    ignore_case: bool
     comparison_text: str | None
     comparison_text_length: int
+    # V3: the text before the standard normalization (web pages) or the
+    # response as received (JSON), capped like ``text``; null when it is the
+    # same as ``text``.
+    raw_text: str | None
+    raw_text_length: int
     warnings: list[str]
 
 
@@ -187,9 +198,10 @@ class MonitorOut(BaseModel):
     # Retries done for the current scheduled check (V2); 0 = none pending.
     # While it is above 0, ``next_check_at`` is the next retry.
     retry_attempt: int
-    # V3: the current settings version and its ignore rules.
+    # V3: the current settings version, its ignore rules and options.
     settings_version: int | None
     ignore_rules: list[IgnoreRuleOut]
+    ignore_case: bool
 
 
 class MonitorList(BaseModel):

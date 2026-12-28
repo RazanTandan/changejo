@@ -34,6 +34,9 @@ const PREVIEW = {
   ignore_rules: [],
   comparison_text: null,
   comparison_text_length: 35,
+  ignore_case: false,
+  raw_text: null,
+  raw_text_length: 35,
 };
 
 const CSS_PREVIEW = {

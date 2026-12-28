@@ -3,7 +3,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
-import { IgnoreRulesForm } from "@/components/IgnoreRulesForm";
+import { ComparisonForm, type ComparisonSettings } from "@/components/ComparisonForm";
 import { fakeApi, json, monitor } from "@/test-utils/fakeApi";
 import type { IgnoreRule, Monitor } from "@/types/api";
 
@@ -25,12 +25,12 @@ afterEach(() => {
 const DATE_RULE: IgnoreRule = { kind: "css", expression: ".date" };
 
 function setup(overrides: Record<string, unknown> = {}) {
-  const onSave = vi.fn((rules: IgnoreRule[]) => {
-    void rules;
+  const onSave = vi.fn((settings: ComparisonSettings) => {
+    void settings;
     return Promise.resolve();
   });
   const m = monitor(overrides) as unknown as Monitor;
-  render(<IgnoreRulesForm monitor={m} busy={false} onSave={onSave} />);
+  render(<ComparisonForm monitor={m} busy={false} onSave={onSave} />);
   return onSave;
 }
 
@@ -40,12 +40,38 @@ function addRule(expression: string, kind?: string) {
   fireEvent.click(screen.getByRole("button", { name: "Add" }));
 }
 
-const save = () => screen.getByRole("button", { name: "Save ignore rules…" }) as HTMLButtonElement;
+const save = () =>
+  screen.getByRole("button", { name: "Save comparison settings…" }) as HTMLButtonElement;
+const caseBox = () => screen.getByLabelText("Ignore letter case") as HTMLInputElement;
 
-describe("IgnoreRulesForm", () => {
+const PREVIEW = {
+  requested_url: "https://example.com/news",
+  final_url: "https://example.com/news",
+  redirect_count: 0,
+  status_code: 200,
+  content_type: "text/html",
+  title: "News",
+  text: "Headline\n\n<b>28 Dec</b>",
+  text_length: 22,
+  text_preview_truncated: false,
+  text_truncated_by_limit: false,
+  content_hash: "h",
+  extraction_mode: "html_css_selector",
+  extraction_expression: "main",
+  match_count: 1,
+  ignore_rules: [],
+  ignore_case: false,
+  comparison_text: null,
+  comparison_text_length: 22,
+  raw_text: null,
+  raw_text_length: 22,
+  warnings: [],
+};
+
+describe("ComparisonForm", () => {
   it("adds and removes rules, and saves only after confirming", async () => {
     const onSave = setup();
-    expect(screen.getByText(/No ignore rules/)).toBeTruthy();
+    expect(screen.getByText("No ignore rules: everything watched is compared.")).toBeTruthy();
     expect(save().disabled).toBe(true); // nothing changed yet
 
     addRule("  .date  ");
@@ -60,10 +86,15 @@ describe("IgnoreRulesForm", () => {
     expect(list.querySelectorAll("li")).toHaveLength(1);
 
     fireEvent.click(save());
-    expect(await screen.findByText("Save the ignore rules and start a new baseline?")).toBeTruthy();
+    expect(
+      await screen.findByText("Save the comparison settings and start a new baseline?"),
+    ).toBeTruthy();
+    expect(screen.getByText(/1 ignore rule will apply. Letter case will count./)).toBeTruthy();
     expect(onSave).not.toHaveBeenCalled();
-    fireEvent.click(screen.getByRole("button", { name: "Save ignore rules" }));
-    await waitFor(() => expect(onSave).toHaveBeenCalledWith([DATE_RULE]));
+    fireEvent.click(screen.getByRole("button", { name: "Save comparison settings" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({ ignore_rules: [DATE_RULE], ignore_case: false }),
+    );
   });
 
   it("refuses a duplicate and an empty rule", () => {
@@ -106,7 +137,7 @@ describe("IgnoreRulesForm", () => {
   it("can undo unsaved changes", () => {
     setup({ ignore_rules: [DATE_RULE] });
     fireEvent.click(screen.getByRole("button", { name: /Remove ignore rule 1/ }));
-    expect(screen.getByText(/No ignore rules/)).toBeTruthy();
+    expect(screen.getByText("No ignore rules: everything watched is compared.")).toBeTruthy();
     fireEvent.click(screen.getByRole("button", { name: "Undo changes" }));
     expect(screen.getByText("CSS selector: .date")).toBeTruthy();
     expect(save().disabled).toBe(true);
@@ -116,20 +147,7 @@ describe("IgnoreRulesForm", () => {
     const api = fakeApi({
       "POST /monitors/preview": () =>
         json({
-          requested_url: "https://example.com/news",
-          final_url: "https://example.com/news",
-          redirect_count: 0,
-          status_code: 200,
-          content_type: "text/html",
-          title: "News",
-          text: "Headline\n\n<b>28 Dec</b>",
-          text_length: 22,
-          text_preview_truncated: false,
-          text_truncated_by_limit: false,
-          content_hash: "h",
-          extraction_mode: "html_css_selector",
-          extraction_expression: "main",
-          match_count: 1,
+          ...PREVIEW,
           ignore_rules: [
             { kind: "css", expression: ".date", match_count: 1 },
             { kind: "css", expression: ".gone", match_count: 0 },
@@ -142,7 +160,7 @@ describe("IgnoreRulesForm", () => {
     setup({ extraction_mode: "html_css_selector", extraction_expression: "main" });
     addRule(".date");
     addRule(".gone");
-    fireEvent.click(screen.getByRole("button", { name: "Preview with these rules" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview with these settings" }));
 
     expect(await screen.findByText("Text that will be compared")).toBeTruthy();
     expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
@@ -150,6 +168,7 @@ describe("IgnoreRulesForm", () => {
       extraction_mode: "html_css_selector",
       extraction_expression: "main",
       ignore_rules: [DATE_RULE, { kind: "css", expression: ".gone" }],
+      ignore_case: false,
     });
     expect(screen.getByText(/removes 1 element$/)).toBeTruthy();
     expect(screen.getByText(/removes 0 elements/)).toBeTruthy();
@@ -167,7 +186,74 @@ describe("IgnoreRulesForm", () => {
     });
     setup();
     addRule("p[");
-    fireEvent.click(screen.getByRole("button", { name: "Preview with these rules" }));
+    fireEvent.click(screen.getByRole("button", { name: "Preview with these settings" }));
     expect(await screen.findByText(/Ignore rule 1: invalid CSS selector/)).toBeTruthy();
+  });
+});
+
+describe("ComparisonForm: letter case", () => {
+  it("is off by default and saved with the rules after confirming", async () => {
+    const onSave = setup({ ignore_rules: [DATE_RULE] });
+    expect(caseBox().checked).toBe(false);
+    fireEvent.click(caseBox());
+    expect(save().disabled).toBe(false);
+    fireEvent.click(save());
+    expect(
+      await screen.findByText(/1 ignore rule will apply. Letter case will be ignored./),
+    ).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save comparison settings" }));
+    await waitFor(() =>
+      expect(onSave).toHaveBeenCalledWith({ ignore_rules: [DATE_RULE], ignore_case: true }),
+    );
+  });
+
+  it("can be turned off again and undone", () => {
+    setup({ ignore_case: true });
+    expect(caseBox().checked).toBe(true);
+    expect(save().disabled).toBe(true);
+    fireEvent.click(caseBox());
+    expect(save().disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Undo changes" }));
+    expect(caseBox().checked).toBe(true);
+    expect(save().disabled).toBe(true);
+  });
+
+  it("is not offered for JSON monitors", () => {
+    setup({ extraction_mode: "json_full" });
+    expect(screen.queryByLabelText("Ignore letter case")).toBeNull();
+    expect(screen.getByText(/always compared exactly/)).toBeTruthy();
+  });
+
+  it("previews with the option and shows each stage", async () => {
+    const api = fakeApi({
+      "POST /monitors/preview": () =>
+        json({
+          ...PREVIEW,
+          text: "SOLD OUT",
+          text_length: 8,
+          ignore_case: true,
+          comparison_text: "sold out",
+          comparison_text_length: 8,
+          raw_text: "\n  SOLD\u00a0OUT \n",
+          raw_text_length: 12,
+        }),
+    });
+    setup({ extraction_mode: "html_css_selector", extraction_expression: "main" });
+    fireEvent.click(caseBox());
+    fireEvent.click(screen.getByRole("button", { name: "Preview with these settings" }));
+    expect(await screen.findByText("Text that will be compared")).toBeTruthy();
+    expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toMatchObject({
+      ignore_rules: [],
+      ignore_case: true,
+    });
+    expect(
+      screen.getByText("Letter case", { selector: "dt" }).nextElementSibling?.textContent,
+    ).toBe("ignored (compared in lower case)");
+    expect(
+      screen.getByText(/The text before the standard clean-up \(12 characters\)/),
+    ).toBeTruthy();
+    expect(screen.getByLabelText("Text before clean-up").textContent).toBe("\n  SOLD\u00a0OUT \n");
+    expect(screen.getByLabelText("Compared text").textContent).toBe("sold out");
+    expect(screen.getByText(/in lower case \(8 characters\)/)).toBeTruthy();
   });
 });

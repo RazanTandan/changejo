@@ -95,7 +95,12 @@ from app.db.models import (
     Observation,
 )
 from app.db.session import begin_write
-from app.services.comparison import COMPARISON_FORMATS
+from app.services.comparison import (
+    COMPARISON_FORMATS,
+    NO_OPTIONS,
+    ComparisonOptions,
+    options_from_json,
+)
 from app.services.comparison_configs import current_config
 from app.services.content import EXTRACTOR_VERSIONS, PageContent
 from app.services.diff import DiffResult, unified_text_diff
@@ -150,6 +155,7 @@ class _Started:
     attempt: int
     validators: Validators | None
     rules: Rules = ()  # the settings version's ignore rules
+    options: ComparisonOptions = NO_OPTIONS  # and its comparison options
 
 
 @dataclass(frozen=True)
@@ -316,7 +322,7 @@ class CheckRunner:
             if fetched.not_modified:
                 return await self._finish_not_modified(started, fetched)
             content = await self._extraction.run(
-                fetched.body, fetched.charset, started.config, started.rules
+                fetched.body, fetched.charset, started.config, started.rules, started.options
             )
             if needs_expression(started.config.mode) and content.match_count == 0:
                 raise ExtractionError(NO_MATCHES, _no_matches_message(started.config))
@@ -415,6 +421,7 @@ class CheckRunner:
                 attempt,
                 validators,
                 rules_from_json(version.ignore_rules),
+                options_from_json(version.normalization),
             )
 
     async def _latest_observation(self, started: _Started) -> _Previous | None:

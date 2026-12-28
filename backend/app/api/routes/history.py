@@ -13,6 +13,7 @@ from app.api.schemas.history import ChangeDetail, ObservationOut, ObservationSum
 from app.api.schemas.monitors import IgnoreRuleResult
 from app.db.models import Observation
 from app.services import history
+from app.services.comparison import options_from_json
 
 router = APIRouter(
     tags=["history"],
@@ -53,6 +54,7 @@ def observation_out(observation: Observation) -> ObservationOut:
         **summary.model_dump(),
         extracted_text=observation.extracted_text,
         comparison_text=observation.comparison_text,
+        ignore_case=options_from_json(observation.config.normalization).ignore_case,
         ignore_rules=[
             IgnoreRuleResult(kind=rule["kind"], expression=rule["expression"], match_count=count)
             for rule, count in zip(rules, counts, strict=True)

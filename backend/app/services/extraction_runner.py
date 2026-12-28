@@ -30,6 +30,7 @@ from multiprocessing.connection import Connection
 from typing import Any, Protocol
 
 from app.core.config import Settings
+from app.services.comparison import NO_OPTIONS, ComparisonOptions
 from app.services.content import PageContent, process_content
 from app.services.extraction_config import ExtractionConfig, needs_expression
 from app.services.extraction_errors import (
@@ -64,13 +65,22 @@ def extract_in_worker(
     max_chars: int,
     max_matches: int,
     rules: Rules = (),
+    options: ComparisonOptions = NO_OPTIONS,
+    keep_raw: bool = False,
 ) -> None:
     """Runs in the worker process. Sends ``_READY``, then exactly one outcome."""
     try:
         conn.send(_READY)
         try:
             content = process_content(
-                body, charset, config, max_chars=max_chars, max_matches=max_matches, rules=rules
+                body,
+                charset,
+                config,
+                max_chars=max_chars,
+                max_matches=max_matches,
+                rules=rules,
+                options=options,
+                keep_raw=keep_raw,
             )
         except ExtractionError as exc:
             conn.send(("error", exc.code, exc.message))
@@ -108,24 +118,46 @@ class ExtractionRunner:
         )
 
     async def run(
-        self, body: bytes, charset: str | None, config: ExtractionConfig, rules: Rules = ()
+        self,
+        body: bytes,
+        charset: str | None,
+        config: ExtractionConfig,
+        rules: Rules = (),
+        options: ComparisonOptions = NO_OPTIONS,
+        *,
+        keep_raw: bool = False,
     ) -> PageContent:
-        """Extract with ``config`` and ``rules``. Raises ``ExtractionError``
-        (see extraction_errors.py)."""
+        """Extract with ``config``, ``rules`` and ``options``. Raises
+        ``ExtractionError`` (see extraction_errors.py). ``keep_raw``: also the
+        text before normalization (the preview)."""
         if not needs_expression(config.mode) and not rules:
+            # Linear-time code (the options too): no worker needed.
             return await asyncio.to_thread(
-                process_content, body, charset, config, max_chars=self._max_chars
+                process_content,
+                body,
+                charset,
+                config,
+                max_chars=self._max_chars,
+                options=options,
+                keep_raw=keep_raw,
             )
         async with self._workers:
-            return await self._in_worker(body, charset, config, rules)
+            return await self._in_worker(body, charset, config, rules, options, keep_raw)
 
     async def _in_worker(
-        self, body: bytes, charset: str | None, config: ExtractionConfig, rules: Rules
+        self,
+        body: bytes,
+        charset: str | None,
+        config: ExtractionConfig,
+        rules: Rules,
+        options: ComparisonOptions,
+        keep_raw: bool,
     ) -> PageContent:
         receiver, sender = _CONTEXT.Pipe(duplex=False)
+        args = (sender, body, charset, config, self._max_chars, self._max_matches, rules)
         process = _CONTEXT.Process(
             target=self._target,
-            args=(sender, body, charset, config, self._max_chars, self._max_matches, rules),
+            args=(*args, options, keep_raw),
             daemon=True,  # never outlives the backend
         )
         try:

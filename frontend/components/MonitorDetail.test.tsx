@@ -191,6 +191,9 @@ describe("MonitorDetail: what is watched", () => {
           ignore_rules: [],
           comparison_text: null,
           comparison_text_length: 8,
+          ignore_case: false,
+          raw_text: null,
+          raw_text_length: 8,
         }),
     });
     render(<MonitorDetail id="1" />);
@@ -336,11 +339,11 @@ describe("MonitorDetail: ignore rules", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
     fireEvent.change(screen.getByLabelText("Add a rule"), { target: { value: ".date" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
-    fireEvent.click(screen.getByRole("button", { name: "Save ignore rules…" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Save ignore rules" }));
-    expect(await screen.findByText(/Ignore rules saved/)).toBeTruthy();
+    fireEvent.click(screen.getByRole("button", { name: "Save comparison settings…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save comparison settings" }));
+    expect(await screen.findByText(/Comparison settings saved/)).toBeTruthy();
     const patches = api.calls.filter((c) => c.method === "PATCH");
-    expect(patches.map((c) => c.body)).toEqual([{ ignore_rules: rules }]);
+    expect(patches.map((c) => c.body)).toEqual([{ ignore_rules: rules, ignore_case: false }]);
   });
 
   it("previews a new selection with the current rules when they fit", async () => {
@@ -364,5 +367,52 @@ describe("MonitorDetail: ignore rules", () => {
     const select = (await screen.findByLabelText("What to watch")) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "json_full" } });
     expect(screen.getByText(/The current ignore rules are for HTML/)).toBeTruthy();
+  });
+});
+
+describe("MonitorDetail: letter case", () => {
+  it("shows when letter case is ignored", async () => {
+    routes({ "GET /monitors/1": () => json(monitor({ ignore_case: true })) });
+    render(<MonitorDetail id="1" />);
+    const label = await screen.findByText("Letter case");
+    expect(label.nextElementSibling?.textContent).toBe("ignored (“Sold out” = “SOLD OUT”)");
+  });
+
+  it("does not show the row by default", async () => {
+    routes();
+    render(<MonitorDetail id="1" />);
+    await screen.findByText("Watching");
+    expect(screen.queryByText("Letter case")).toBeNull();
+  });
+
+  it("saves the option with one PATCH after confirming", async () => {
+    const api = routes({ "PATCH /monitors/1": () => json(monitor({ ignore_case: true })) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(screen.getByLabelText("Ignore letter case"));
+    fireEvent.click(screen.getByRole("button", { name: "Save comparison settings…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save comparison settings" }));
+    expect(await screen.findByText(/Comparison settings saved/)).toBeTruthy();
+    expect(api.calls.filter((c) => c.method === "PATCH").map((c) => c.body)).toEqual([
+      { ignore_rules: [], ignore_case: true },
+    ]);
+  });
+
+  it("previews a new selection with the option, and warns before switching to JSON", async () => {
+    const api = routes({ "GET /monitors/1": () => json(monitor({ ignore_case: true })) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(api.calls.some((c) => c.path === "/monitors/preview")).toBe(true));
+    expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
+      url: "https://example.com/news",
+      extraction_mode: "html_full_page",
+      ignore_rules: [],
+      ignore_case: true,
+    });
+    expect(screen.queryByText(/only works for web pages/)).toBeNull();
+    const select = (await screen.findByLabelText("What to watch")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "json_full" } });
+    expect(screen.getByText(/only works for web pages/)).toBeTruthy();
   });
 });

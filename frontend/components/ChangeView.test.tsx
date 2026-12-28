@@ -65,6 +65,7 @@ describe("ObservationView with ignore rules", () => {
       { kind: "css", expression: ".date", match_count: 1 },
       { kind: "xpath", expression: "//aside", match_count: 0 },
     ],
+    ignore_case: false,
   };
 
   it("shows what each rule removed and what was compared", async () => {
@@ -87,5 +88,69 @@ describe("ObservationView with ignore rules", () => {
     await screen.findByText("Fingerprint");
     expect(screen.queryByText("Ignore rules")).toBeNull();
     expect(screen.queryByText(/What was compared/)).toBeNull();
+  });
+});
+
+describe("letter case on saved versions and changes", () => {
+  const observation = (overrides: Record<string, unknown>) => ({
+    id: 5,
+    monitor_id: 1,
+    url_revision: 1,
+    fetched_at: "2026-12-28T10:00:00Z",
+    requested_url: "https://example.com/news",
+    final_url: "https://example.com/news",
+    http_status_code: 200,
+    content_type: "text/html",
+    content_hash: "h",
+    text_length: 8,
+    text_truncated: false,
+    response_bytes: 100,
+    extractor_version: "1",
+    extraction_mode: "html_full_page",
+    extraction_expression: null,
+    match_count: null,
+    settings_version: 1,
+    comparison_format: "text-1",
+    extracted_text: "SOLD OUT",
+    comparison_text: "sold out",
+    ignore_rules: [],
+    ignore_case: true,
+    ...overrides,
+  });
+
+  it("says a saved version was compared in lower case", async () => {
+    fakeApi({ "GET /observations/5": () => json(observation({})) });
+    render(<ObservationView id="5" />);
+    const label = await screen.findByText("Letter case");
+    expect(label.nextElementSibling?.textContent).toBe("ignored (compared in lower case)");
+    expect(screen.getByText("What was compared (8 characters, in lower case)")).toBeTruthy();
+    expect(screen.getByLabelText("Saved page text").textContent).toBe("SOLD OUT");
+  });
+
+  it("explains a lower-case diff", async () => {
+    const change = (ignoreCase: boolean) => ({
+      id: 3,
+      monitor_id: 1,
+      created_at: "2026-12-28T11:00:00Z",
+      previous_observation_id: 4,
+      current_observation_id: 5,
+      added_lines: 1,
+      removed_lines: 1,
+      diff_truncated: false,
+      diff_approximate: false,
+      monitor_name: "News",
+      monitor_url: "https://example.com/news",
+      diff_text: "-price: 1\n+price: 2",
+      previous_observation: observation({ id: 4, ignore_case: ignoreCase }),
+      current_observation: observation({ ignore_case: ignoreCase }),
+    });
+    fakeApi({ "GET /changes/3": () => json(change(true)) });
+    render(<ChangeView id="3" />);
+    expect(await screen.findByText(/the changes are shown in lower case/)).toBeTruthy();
+    cleanup();
+    fakeApi({ "GET /changes/3": () => json(change(false)) });
+    render(<ChangeView id="3" />);
+    await screen.findByText("What changed");
+    expect(screen.queryByText(/the changes are shown in lower case/)).toBeNull();
   });
 });

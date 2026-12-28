@@ -220,8 +220,9 @@ uv run python -m app.tools.fetch http://169.254.169.254/   # blocked: private ad
 
 `POST /api/monitors/preview` with `{"url": "https://..."}` fetches the page safely and
 returns the text a monitor would track (nothing is saved). With `extraction_mode`,
-`extraction_expression` and `ignore_rules` it also shows what each rule removes and the
-text that would be compared (`comparison_text`, null when nothing is removed). Try it in the interactive
+`extraction_expression`, `ignore_rules` and `ignore_case` it also shows what each rule
+removes and the text that would be compared (`comparison_text`, null when it is the
+same), and the text before normalization (`raw_text`, null when the same). Try it in the interactive
 API docs: http://127.0.0.1:3000/api/docs (development mode).
 
 ## How page text is extracted
@@ -233,11 +234,25 @@ API docs: http://127.0.0.1:3000/api/docs (development mode).
   "matter" could hide real changes; the trade-off is that menu changes count as changes.
 - Block elements (paragraphs, list items, headings, table rows) become lines; inline
   elements (links, bold text) stay within their line; table cells are joined with ` | `.
-- Normalization only removes formatting noise (line endings, Unicode forms, non-breaking
-  and repeated spaces, invisible characters, extra blank lines). Words, numbers, dates,
-  and line order are never changed. These rules are the standard normalization,
-  version `text-1`; they never change in place (new rules would be a new version, and
-  texts of different versions are never compared).
+- Normalization only removes formatting noise. Words, numbers, dates, prices,
+  punctuation, URLs and line order are never changed (the tests check this). These
+  rules are the **standard normalization, version `text-1`**, applied in this order:
+  1. Line endings (`\r\n`, `\r`) become `\n`.
+  2. Invisible characters are removed: zero-width space, word joiner, byte-order mark,
+     soft hyphen, and control characters other than newline and tab.
+  3. Unicode spaces (non-breaking space, thin space, …) and tabs become a normal
+     space; Unicode line and paragraph separators become `\n`.
+  4. Unicode NFC: an `e` followed by a combining accent and a ready-made `é` become
+     the same character. (This runs after step 2, because removing an invisible
+     character can bring a letter and its accent together.)
+  5. Runs of spaces become one space, and each line is trimmed.
+  6. At most one blank line in a row; blank lines at the start and end are removed.
+
+  Normalizing twice gives the same result. The rules never change in place (new
+  rules would be a new version, and texts of different versions are never compared).
+  For a CSS/XPath selection each match is normalized on its own, then the matches are
+  joined with a blank line. JSON is not normalized this way: it is written as
+  canonical JSON (see "Watching a JSON API").
 - The fingerprint is SHA-256 of the normalized text; diffs are standard unified diffs.
   Diff work is bounded: if a change spans more than 5,000 lines, the changed block is
   shown as replaced as a whole (still correct, less precise) instead of being compared
@@ -312,7 +327,7 @@ for a page monitor, fails with `unsupported_content_type` and says which mode fi
 
 Some parts of a page change at every visit without meaning anything: a timestamp, a
 visitor counter, an ad. **Ignore rules** leave them out of the comparison. They are
-edited under **Edit → Ignore parts of what is watched** on a monitor's page (or sent
+edited under **Edit → What is compared** on a monitor's page (or sent
 as `ignore_rules` when creating or editing a monitor through the API).
 
 | Watching | Rule kinds | Examples |
@@ -330,7 +345,7 @@ as `ignore_rules` when creating or editing a monitor through the API).
   elements or values each rule removed at that check.
 - **A broad rule can hide real changes**, so rules are never added automatically,
   every check records what each rule removed, and the preview (**Preview with these
-  rules**) shows the text that will be compared before you save. It warns when a rule
+  settings**) shows the text that will be compared before you save. It warns when a rule
   removes nothing (fine if what it is for comes and goes) and when the rules remove
   everything.
 - **Rules removing everything** at a check: the check **fails** with
@@ -347,6 +362,31 @@ as `ignore_rules` when creating or editing a monitor through the API).
   differently, the check fails with `extraction_failed` and says which kind to use.
 - Changing the rules creates a new settings version and **starts a new baseline**
   (text compared under other rules is never compared with the new text).
+
+## Ignore letter case
+
+Under **Edit → What is compared**, web page monitors (whole page, CSS selector, XPath)
+have one comparison option, **Ignore letter case**, off by default. With it on,
+"Sold out" and "SOLD OUT" count as the same, so a change of letter case alone is
+never reported.
+
+- It applies after the ignore rules, to the compared text only: the saved text keeps
+  its letters as they were. The compared text, and so the diffs, are in lower case,
+  and the change page says so.
+- It uses Unicode case folding (`str.casefold`), which is a little stronger than
+  lower-casing: "Straße" and "STRASSE" are the same too. Digits, punctuation, spaces
+  and line breaks are not touched, so numbers, dates, prices and line order still count.
+- JSON monitors don't have it: JSON values are data and are always compared exactly.
+  To switch a monitor from a web page to JSON, turn the option off first (or in the
+  same API request).
+- Turning it on or off creates a new settings version and starts a new baseline.
+- API: `ignore_case` (true/false) when creating, editing or previewing a monitor.
+
+**Preview stages.** The preview (on Add monitor, and **Preview with these settings**
+under Edit) shows each stage that differs: the text *before* the standard clean-up
+(for JSON: the response as received), the text that will be monitored (after it), and
+the text that will be compared (without what the ignore rules remove, in lower case if
+chosen), with each rule's count.
 
 ## Fetch security (SSRF protection)
 
@@ -393,7 +433,8 @@ Rules:
 - One check per monitor at a time (a second request gets `409 check_in_progress`).
   Paused monitors are not checked (`409 monitor_paused`).
 - Editing the URL, the extraction settings (`extraction_mode`,
-  `extraction_expression`) or the ignore rules starts a new baseline: text read in a
+  `extraction_expression`), the ignore rules or "ignore letter case" starts a new
+  baseline: text read in a
   different way is never compared. If any of them is edited *during* a check, that
   check's result is discarded (`url_changed`). Each saved text records the settings it was read with. Deleting a monitor during a check saves
   nothing.
@@ -401,7 +442,8 @@ Rules:
   rather than reporting a change that is not on the page.
 - Settings versions (V3): every monitor keeps a numbered history of its comparison
   settings (version 1 when it is created, the next one at each edit of the extraction
-  settings or the ignore rules; URL, name and interval edits keep the version). Each saved text records its settings
+  settings, the ignore rules or the comparison options; URL, name and interval edits
+  keep the version). Each saved text records its settings
   version and its comparison format (`text-1` for HTML, `json-1` for JSON), and only
   texts with the same ones are compared. A saved text can also record a *compared text*
   that differs from the extracted one (`comparison_text`; null means the extracted text
@@ -638,7 +680,7 @@ again. See [docs/v2-release-report.md](docs/v2-release-report.md).
 | **Port already in use** (8000 or 3000) | Another copy is still running. Close it, or find it with `netstat -ano \| findstr :8000` (Windows) and stop that process. |
 | Edited `.env` but nothing changed | The backend reads `.env` only when it starts: restart it. With Docker use `docker compose up -d` (`restart` keeps the old settings). |
 | A monitor keeps **failing** | Open its **Check history**: the error says why (timeout, HTTP error, not HTML, blocked address). Pages that need JavaScript or a login can't be monitored (see Known limitations). |
-| A monitor fails with **"The ignore rules removed everything"** (`all_content_ignored`) | A rule is broader than meant, or the page changed so that only ignored parts are left. Open **Edit**, use **Preview with these rules**, and narrow or remove the rule. |
+| A monitor fails with **"The ignore rules removed everything"** (`all_content_ignored`) | A rule is broader than meant, or the page changed so that only ignored parts are left. Open **Edit**, use **Preview with these settings**, and narrow or remove the rule. |
 | A URL is **blocked** | Private, local and internal addresses are refused on purpose (see Fetch security). This can't be turned off. |
 | Telegram test: **"Unauthorized" (401)** | The bot token is wrong. Copy it again from @BotFather. |
 | Telegram test: **"Forbidden: the bot can't send messages to the bot" (403)** | The chat ID is the bot's own ID. Use `getUpdates` to find yours (see Telegram set-up). |

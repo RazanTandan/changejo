@@ -311,6 +311,30 @@ comparing without a new baseline. Tested on copies of the founder's real databas
   Add monitor is unchanged (rules are added after creation; the API accepts them on
   create).
 
+### 3.12 As built in V3-3 (differences from 3.4 and 3.7)
+
+- **Stored as** `comparison_configs.normalization = {}` (no options) or
+  `{"ignore_case": true}`; no migration was needed (the column and its CHECK came with
+  V3-1). The comparison format stays `text-1`: the options are part of the settings
+  version, and versions are never compared with each other.
+- **Ignore letter case** = `str.casefold()` and then NFC again, applied after the
+  ignore rules to the comparison text only (and bounded by the text limit again,
+  since folding can lengthen text, e.g. "ß" → "ss"). Web page modes only: refused
+  (422) for JSON on create, edit and preview; a switch to JSON needs it turned off in
+  the same edit; a hand-edited database can still not fold JSON (the pipeline checks
+  the format). Folding is linear, so it never needs the worker by itself.
+- **Pre/post preview**: the preview returns `raw_text`, the text before the standard
+  normalization (web pages: the rendered text; JSON: the response body as received),
+  capped like `text` and null when the same. The UI shows it collapsed above the
+  monitored text, with what the clean-up does.
+- **UI**: the V3-2 rules editor became **"What is compared"** (ignore rules and the
+  letter case option, one preview, one save, one new-baseline confirmation) in the
+  Edit panel. The monitor page, saved versions and the change page say when letter
+  case is ignored (the change page explains why the diff is in lower case).
+- **Tests**: `test_comparison_options.py` checks that numbers, dates, prices,
+  punctuation, URLs and line order survive the standard normalization and the option,
+  the documented order of the steps, that folded text stays normalized, and the API.
+
 ## 4. Milestones (as in the roadmap)
 
 | # | Content | Ends with |

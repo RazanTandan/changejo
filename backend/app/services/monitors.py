@@ -25,9 +25,11 @@ expression in the same request; changing to the whole page clears it.
 Settings versions (V3, ``services/comparison_configs.py``): creating a monitor
 records version 1 of its comparison settings; each edit of the extraction
 settings or the ignore rules (``services/ignore_rules.py``) records the next
-version and starts a new baseline, like a URL edit. Rules are checked against
-the new extraction settings: switching between HTML and JSON with rules of the
-other kind is refused until the rules are replaced or removed.
+version and starts a new baseline, like a URL edit. So does an edit of the
+comparison options (``services/comparison.py``, e.g. ignore letter case).
+Rules and options are checked against the new extraction settings: switching
+between HTML and JSON with rules of the other kind, or with an HTML-only
+option, is refused unless the same edit replaces or turns them off.
 """
 
 from collections.abc import Sequence
@@ -40,6 +42,12 @@ from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import ExtractionMode, Monitor, MonitorStatus
 from app.db.session import begin_write
+from app.services.comparison import (
+    NO_OPTIONS,
+    ComparisonOptions,
+    options_from_json,
+    validate_options,
+)
 from app.services.comparison_configs import add_config_version, latest_config
 from app.services.errors import NotFoundError, ValidationFailedError
 from app.services.extraction_config import (
@@ -97,11 +105,13 @@ async def create_monitor(
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE,
     extraction_expression: str | None = None,
     ignore_rules: Sequence[IgnoreRule] = (),
+    options: ComparisonOptions = NO_OPTIONS,
     now: datetime | None = None,
 ) -> Monitor:
     now = now or utcnow()
     config = validate_config(extraction_mode, extraction_expression)
     rules = validate_rules(config.mode, ignore_rules)
+    options = validate_options(config.mode, options)
     monitor = Monitor(
         name=name,
         url=_validate_url(url, settings),
@@ -117,7 +127,7 @@ async def create_monitor(
     )
     session.add(monitor)
     await session.flush()  # assigns monitor.id
-    await add_config_version(session, monitor, now, rules)
+    await add_config_version(session, monitor, now, rules, options)
     await session.commit()
     return monitor
 
@@ -132,6 +142,7 @@ async def update_monitor(
     extraction_mode: ExtractionMode | None = None,
     extraction_expression: str | None = None,
     ignore_rules: Sequence[IgnoreRule] | None = None,
+    ignore_case: bool | None = None,
     settings: Settings,
     now: datetime | None = None,
 ) -> Monitor:
@@ -148,6 +159,11 @@ async def update_monitor(
     latest = await latest_config(session, monitor.id)
     current_rules = rules_from_json(latest.ignore_rules) if latest is not None else ()
     rules = validate_rules(config.mode, current_rules if ignore_rules is None else ignore_rules)
+    current_options = options_from_json(latest.normalization) if latest is not None else NO_OPTIONS
+    options = validate_options(
+        config.mode,
+        current_options if ignore_case is None else ComparisonOptions(ignore_case=ignore_case),
+    )
 
     if name is not None:
         monitor.name = name
@@ -156,13 +172,13 @@ async def update_monitor(
     if new_url is not None and url_changed:
         monitor.url = new_url
     config_changed = config != current
-    rules_changed = rules != current_rules
+    compared_changed = rules != current_rules or options != current_options
     if config_changed:
         monitor.extraction_mode = config.mode
         monitor.extraction_expression = config.expression
-    if config_changed or rules_changed:
-        await add_config_version(session, monitor, now, rules)
-    new_baseline = url_changed or config_changed or rules_changed
+    if config_changed or compared_changed:
+        await add_config_version(session, monitor, now, rules, options)
+    new_baseline = url_changed or config_changed or compared_changed
     if new_baseline:
         _start_new_baseline(monitor, now)
 

@@ -6,7 +6,7 @@ import { use, useState, type FormEvent } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { HistoryTabs } from "@/components/HistoryTabs";
-import { IgnoreRulesForm } from "@/components/IgnoreRulesForm";
+import { ComparisonForm, type ComparisonSettings } from "@/components/ComparisonForm";
 import { IntervalSelect } from "@/components/IntervalSelect";
 import { PreviewResult } from "@/components/PreviewResult";
 import {
@@ -32,7 +32,6 @@ import { useApi, useNow } from "@/lib/useApi";
 import type {
   CheckRun,
   ExtractionMode,
-  IgnoreRule,
   Monitor,
   PreviewResponse,
   PublicConfig,
@@ -200,10 +199,12 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
       const result = await apiPost<PreviewResponse>("/monitors/preview", {
         url: monitor.url,
         ...watchBody,
-        // The current ignore rules apply to the new selection too (if they suit it).
+        // The current ignore rules and options apply to the new selection too
+        // (if they suit it).
         ...(rulesFit(watchMode, monitor.ignore_rules)
           ? { ignore_rules: monitor.ignore_rules }
           : {}),
+        ...(monitor.ignore_case && !isJson(watchMode) ? { ignore_case: true } : {}),
       });
       setWatchPreview({ kind: "ok", result });
     } catch (error) {
@@ -220,11 +221,11 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
     }).finally(() => setDialog(null));
   }
 
-  function saveRules(rules: IgnoreRule[]): Promise<void> {
-    return act("rules", async () => {
-      await apiPatch(`/monitors/${monitor.id}`, { ignore_rules: rules });
+  function saveComparison(settings: ComparisonSettings): Promise<void> {
+    return act("compared", async () => {
+      await apiPatch(`/monitors/${monitor.id}`, settings);
       setEditing(false);
-      return "Ignore rules saved. A new baseline will be taken at the next check.";
+      return "Comparison settings saved. A new baseline will be taken at the next check.";
     });
   }
 
@@ -311,6 +312,12 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
                 ))}
               </ul>
             </dd>
+          </>
+        )}
+        {monitor.ignore_case && (
+          <>
+            <dt>Letter case</dt>
+            <dd>ignored (“Sold out” = “SOLD OUT”)</dd>
           </>
         )}
         <dt>Check every</dt>
@@ -454,12 +461,18 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
               {!rulesFit(watchMode, monitor.ignore_rules) && (
                 <p className="muted small">
                   The current ignore rules are for {isJson(watchMode) ? "HTML" : "JSON"}: remove
-                  them under “Ignore parts of what is watched” first, or this change is refused.
+                  them under “What is compared” first, or this change is refused.
+                </p>
+              )}
+              {monitor.ignore_case && isJson(watchMode) && (
+                <p className="muted small">
+                  “Ignore letter case” only works for web pages: turn it off under “What is
+                  compared” first, or this change is refused.
                 </p>
               )}
             </form>
           )}
-          <IgnoreRulesForm monitor={monitor} busy={busy !== null} onSave={saveRules} />
+          <ComparisonForm monitor={monitor} busy={busy !== null} onSave={saveComparison} />
         </div>
       )}
 
