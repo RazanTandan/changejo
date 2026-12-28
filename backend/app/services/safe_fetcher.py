@@ -63,7 +63,7 @@ from app.services.url_policy import InvalidUrlError, ParsedUrl, normalize_url
 
 logger = logging.getLogger(__name__)
 
-USER_AGENT = "WebpageChangeMonitor/0.1 (self-hosted page change monitor)"
+USER_AGENT = "ChangeJo (self-hosted page change monitor)"
 REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 HTML_CONTENT_TYPES = frozenset({"text/html", "application/xhtml+xml"})
 # JSON: application/json and the structured-syntax "+json" types (RFC 6839),

@@ -191,6 +191,7 @@ async def test_fetches_allowed_page_and_sends_only_safe_headers(public: Server) 
     # Host header carries the original hostname, though we connected to a pinned IP.
     assert request.headers["Host"] == f"site.test:{public.port}"
     assert request.headers["User-Agent"] == USER_AGENT
+    assert USER_AGENT.startswith("ChangeJo ")  # the product name, not an old one
     assert "Cookie" not in request.headers
     assert "Authorization" not in request.headers
 
