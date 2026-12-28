@@ -77,6 +77,7 @@ import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from typing import Any
 
 from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -89,6 +90,7 @@ from app.db.models import (
     CheckRun,
     CheckRunStatus,
     ComparisonConfig,
+    DiffFormat,
     ExtractionMode,
     Monitor,
     MonitorStatus,
@@ -103,12 +105,12 @@ from app.services.comparison import (
 )
 from app.services.comparison_configs import current_config
 from app.services.content import EXTRACTOR_VERSIONS, PageContent
-from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
 from app.services.extraction_config import ExtractionConfig, accepts, needs_expression
 from app.services.extraction_errors import ALL_CONTENT_IGNORED, NO_MATCHES, ExtractionError
 from app.services.extraction_runner import ExtractionRunner
 from app.services.ignore_rules import Rules, rules_from_json
+from app.services.json_diff import ChangeDiff, change_diff, json_diff_payload
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
 from app.services.retry_policy import MAX_RETRIES, is_temporary, retry_delay_seconds
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher, Validators
@@ -273,6 +275,7 @@ class CheckRunner:
                     detected_at=change.created_at,
                     added_lines=change.added_lines,
                     removed_lines=change.removed_lines,
+                    json_paths=_json_paths(change),
                 )
             )
         except NotificationError as exc:
@@ -337,7 +340,11 @@ class CheckRunner:
             ):
                 # Diffing is CPU work on up to two large texts: off the event loop.
                 diff = await asyncio.to_thread(
-                    unified_text_diff, previous.compared_text, content.comparison_text
+                    change_diff,
+                    previous.compared_text,
+                    content.comparison_text,
+                    comparison_format=content.comparison_format,
+                    as_list=started.config.mode == ExtractionMode.JSON_PATH,
                 )
         except FetchError as exc:
             return await self._finish(
@@ -444,7 +451,7 @@ class CheckRunner:
         fetched: FetchResult | None = None,
         content: PageContent | None = None,
         previous: _Previous | None = None,
-        diff: DiffResult | None = None,
+        diff: ChangeDiff | None = None,
         error: _Failure | None = None,
         interrupted: bool = False,
         clear_validators: bool = False,
@@ -545,7 +552,7 @@ async def _save_success(
     fetched: FetchResult,
     content: PageContent,
     previous: _Previous | None,
-    diff: DiffResult | None,
+    diff: ChangeDiff | None,
     now: datetime,
 ) -> None:
     run.http_status_code = fetched.status_code
@@ -597,11 +604,12 @@ async def _save_success(
                 previous_observation_id=previous.id,
                 current_observation_id=observation.id,
                 created_at=now,
-                diff_text=diff.text,
-                diff_truncated=diff.truncated,
-                diff_approximate=diff.approximate,
-                added_lines=diff.added_lines,
-                removed_lines=diff.removed_lines,
+                diff_text=diff.text.text,
+                diff_truncated=diff.text.truncated,
+                diff_approximate=diff.text.approximate,
+                added_lines=diff.text.added_lines,
+                removed_lines=diff.text.removed_lines,
+                **_structural(diff),
             )
         )
     else:
@@ -610,6 +618,25 @@ async def _save_success(
         # would differ even though the page did not): this is the new baseline.
         run.status = CheckRunStatus.BASELINE
         monitor.last_status = MonitorStatus.UNCHANGED
+
+
+def _json_paths(change: ChangeEvent) -> tuple[int, int, int] | None:
+    if change.paths_changed is None or change.paths_added is None or change.paths_removed is None:
+        return None
+    return change.paths_changed, change.paths_added, change.paths_removed
+
+
+def _structural(diff: ChangeDiff) -> dict[str, Any]:
+    """The change event's structural diff columns (V3; JSON monitors)."""
+    if diff.json is None:
+        return {"diff_format": DiffFormat.UNIFIED_1}
+    return {
+        "diff_format": DiffFormat.JSON_1,
+        "json_diff": json_diff_payload(diff.json),
+        "paths_added": diff.json.added,
+        "paths_removed": diff.json.removed,
+        "paths_changed": diff.json.changed,
+    }
 
 
 def _save_not_modified(

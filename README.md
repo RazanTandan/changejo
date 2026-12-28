@@ -153,7 +153,8 @@ Page text from monitored sites is always displayed as plain text, never as HTML.
 
 When a monitored page **changes**, ChangeJo can send you a Telegram message with
 the monitor's name, its URL, when the change was detected, how many lines
-changed, and (optionally) a link to the change page. Page text is never sent.
+changed (for JSON monitors also "Values: 2 changed, 1 added, 0 removed"), and
+(optionally) a link to the change page. Page text is never sent.
 Baselines, unchanged checks, and failed checks send nothing.
 
 Set-up (about 5 minutes):
@@ -388,6 +389,46 @@ under Edit) shows each stage that differs: the text *before* the standard clean-
 the text that will be compared (without what the ignore rules remove, in lower case if
 chosen), with each rule's count.
 
+## Reading a change
+
+Each change page starts with a **summary line**, for example
+"3 lines added, 1 removed · 2 parts ignored by rules" (and "diff cut off" when the diff
+was too large to keep in full). Everything on it is counted, nothing is guessed.
+
+- **Line by line**: the diff of the compared text, as before. Inside a removed line
+  that is directly followed by an added line, the **words that differ are
+  highlighted** (with a stronger background and an underline). This is worked out in
+  the browser from the stored diff; lines over 2,000 characters or 400 words, and
+  pairs with no word in common, are shown without highlights.
+- **What changed in the data** (JSON monitors): a structural comparison of the two
+  JSON values, listed by path: **Changed** (old → new value), **Added** and
+  **Removed**. It compares keys and values, not what they mean.
+  - Paths: `$.price`, `$.items[2].name`; keys that are not plain names are quoted:
+    `$['odd key']`. For a JSONPath monitor the selected values are compared as a list,
+    so `$[0]` is the first selected value.
+  - Objects: keys are compared by name, in any order. `null` is a value: a key that
+    becomes `null` is *changed*, a key that disappears is *removed*. `1` and `1.0`,
+    or `1` and `"1"`, are different values.
+  - Arrays keep their order and no IDs are assumed. Unchanged items are matched like
+    lines in a diff, so inserting one item reports one addition, not a change of every
+    later item. A run of replaced items of the same length is compared item by item;
+    otherwise the old items are removed and the new ones added. Removed items are
+    numbered as in the previous version, added and changed ones as in the current one.
+  - Bounds: at most 200 changes are listed (then "and N more", the counts include
+    them all), values are cut at 200 characters and paths at 300. Arrays longer than
+    5,000 items are not matched item by item: their changed part is shown as removed
+    and added (the page says so).
+  - When the compared JSON was cut at the size limit (so it is no longer valid JSON),
+    the change has only the line-by-line diff.
+- Changes saved before this version show exactly as before (line by line only).
+
+API: `GET /api/changes/{id}` and the change lists have `diff_format` (`unified-1`, or
+`json-1` with a structural diff) and `paths_changed`, `paths_added`, `paths_removed`
+(null for `unified-1`); the change detail also has `json_diff`:
+`{"changes": [{"op": "changed", "path": "$.price", "old": "10", "new": "12"}, …],
+"truncated": false, "approximate": false}` (values as compact JSON text; `old` is
+null for an addition, `new` for a removal).
+
 ## Fetch security (SSRF protection)
 
 The backend fetches user-supplied URLs, so it treats them as hostile:
@@ -452,7 +493,8 @@ Rules:
 
 History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest first;
 `limit` 1–200, `offset`), `GET /api/observations/{id}` (full saved text), and
-`GET /api/changes/{id}` (diff plus previous and current text).
+`GET /api/changes/{id}` (diff, structural JSON diff if any, plus previous and current
+text; see "Reading a change").
 
 ## Scheduling
 

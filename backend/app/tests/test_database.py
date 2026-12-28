@@ -1,6 +1,7 @@
 """Database-level guarantees: migrations, pragmas, constraints, UTC handling."""
 
 import asyncio
+import re
 from datetime import UTC, datetime, timedelta, timezone
 from pathlib import Path
 
@@ -224,6 +225,45 @@ async def test_models_and_migrations_are_in_sync(tmp_path: Path) -> None:
         )
     await engine.dispose()
     assert diff == []
+
+
+def _check_constraints(create_sql: str) -> dict[str, str]:
+    """CHECK constraints of a CREATE TABLE statement: name -> condition, without
+    spaces and with ``IN (...)`` lists sorted (the models build some from a set)."""
+    found = {}
+    for match in re.finditer(r'CONSTRAINT\s+"?(\w+)"?\s+CHECK\s*\(', create_sql):
+        depth, end = 1, match.end()
+        while depth:
+            depth += {"(": 1, ")": -1}.get(create_sql[end], 0)
+            end += 1
+        condition = re.sub(r"\s+", "", create_sql[match.end() : end - 1])
+        found[match.group(1)] = re.sub(
+            r"IN\(([^()]*)\)",
+            lambda m: "IN(" + ",".join(sorted(m.group(1).split(","))) + ")",
+            condition,
+        )
+    return found
+
+
+async def test_check_constraints_of_models_and_migrations_match(tmp_path: Path) -> None:
+    """Alembic's comparison ignores CHECK constraints: compare them here."""
+    from sqlalchemy.dialects import sqlite
+    from sqlalchemy.schema import CreateTable
+
+    from app.db.base import Base
+
+    engine = create_engine(tmp_path / "checks.db")
+    await run_migrations(engine)
+    async with engine.connect() as conn:
+        rows = (
+            await conn.execute(text("SELECT name, sql FROM sqlite_master WHERE type = 'table'"))
+        ).all()
+    await engine.dispose()
+    migrated = {name: _check_constraints(sql or "") for name, sql in rows}
+    for table in Base.metadata.sorted_tables:
+        model = _check_constraints(str(CreateTable(table).compile(dialect=sqlite.dialect())))
+        assert model == migrated[table.name], table.name
+    assert "ck_change_events_json_diff_matches_format" in migrated["change_events"]
 
 
 async def test_foreign_keys_are_off_during_migration_and_on_afterwards(

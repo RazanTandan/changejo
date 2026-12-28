@@ -5,11 +5,12 @@ them as plain text, never as HTML.
 """
 
 from datetime import datetime
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
 from app.api.schemas.monitors import IgnoreRuleResult
-from app.db.models import CheckRunStatus, ExtractionMode
+from app.db.models import CheckRunStatus, DiffFormat, ExtractionMode
 from app.services.retry_policy import FailureCategory, failure_category, is_temporary
 
 
@@ -109,13 +110,37 @@ class ChangeSummary(BaseModel):
     removed_lines: int
     diff_truncated: bool
     diff_approximate: bool
+    # V3: "unified-1" (line diff only, every V1/V2 change) or "json-1" (also a
+    # structural JSON diff); then the counts of changed paths, else null.
+    diff_format: DiffFormat
+    paths_added: int | None
+    paths_removed: int | None
+    paths_changed: int | None
+
+
+class JsonChangeOut(BaseModel):
+    """One structural change. Values are canonical JSON text (possibly cut,
+    ending in "…"); untrusted: show as plain text."""
+
+    op: Literal["changed", "added", "removed"]
+    path: str
+    old: str | None
+    new: str | None
+
+
+class JsonDiffOut(BaseModel):
+    changes: list[JsonChangeOut]  # at most 200, in document order
+    truncated: bool  # more changes than listed (the counts cover all)
+    approximate: bool  # an array was too large to match element by element
 
 
 class ChangeDetail(ChangeSummary):
-    """A change with its unified diff and both full versions of the text."""
+    """A change with its unified diff, its structural JSON diff (JSON
+    monitors) and both full versions of the text."""
 
     monitor_name: str
     monitor_url: str
     diff_text: str
+    json_diff: JsonDiffOut | None
     previous_observation: ObservationOut
     current_observation: ObservationOut

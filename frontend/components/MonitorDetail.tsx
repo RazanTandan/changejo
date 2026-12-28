@@ -29,13 +29,7 @@ import {
 } from "@/lib/extraction";
 import { formatDateTime, formatInterval, formatRelative } from "@/lib/format";
 import { useApi, useNow } from "@/lib/useApi";
-import type {
-  CheckRun,
-  ExtractionMode,
-  Monitor,
-  PreviewResponse,
-  PublicConfig,
-} from "@/types/api";
+import type { CheckRun, ExtractionMode, Monitor, PreviewResponse, PublicConfig } from "@/types/api";
 
 const REFRESH_MS = 10_000;
 

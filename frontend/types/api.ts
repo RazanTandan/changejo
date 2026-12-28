@@ -207,12 +207,33 @@ export interface ChangeSummary {
   removed_lines: number;
   diff_truncated: boolean;
   diff_approximate: boolean;
+  /** V3: "unified-1" (line diff only) or "json-1" (also a structural JSON
+   * diff); then the counts of changed paths, else null. */
+  diff_format: "unified-1" | "json-1";
+  paths_added: number | null;
+  paths_removed: number | null;
+  paths_changed: number | null;
+}
+
+export interface JsonChange {
+  op: "changed" | "added" | "removed";
+  path: string;
+  /** Canonical JSON text, possibly cut (ending in "…"). Untrusted: plain text. */
+  old: string | null;
+  new: string | null;
+}
+
+export interface JsonDiff {
+  changes: JsonChange[];
+  truncated: boolean;
+  approximate: boolean;
 }
 
 export interface ChangeDetail extends ChangeSummary {
   monitor_name: string;
   monitor_url: string;
   diff_text: string;
+  json_diff: JsonDiff | null;
   previous_observation: Observation;
   current_observation: Observation;
 }

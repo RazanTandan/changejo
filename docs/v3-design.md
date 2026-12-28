@@ -335,6 +335,38 @@ comparing without a new baseline. Tested on copies of the founder's real databas
   punctuation, URLs and line order survive the standard normalization and the option,
   the documented order of the steps, that folded text stays normalized, and the API.
 
+### 3.13 As built in V3-4 (differences from 3.6 and 3.8)
+
+- **Stored as** new nullable columns on `change_events` (migration `5c2e9f1a7d43`,
+  additive): `diff_format` (NOT NULL, server default `unified-1`, so every existing
+  change is `unified-1`), `json_diff`, `paths_added`, `paths_removed`, `paths_changed`.
+  `json_diff` is an object, not a bare list: `{"changes": [{op, path, old, new}],
+  "truncated", "approximate"}`. CHECK constraints: the format is one of the two, and
+  the structural diff and its three counts exist exactly when the format is `json-1`.
+  The unified diff is still stored and shown for every change.
+- **Ignored counts** are not stored on the change: the change page sums the current
+  version's per-rule counts (V3-2's `ignore_rules[].match_count`).
+- **Matching arrays** reuses the line diff's bounded matcher
+  (`diff.matching_opcodes`) over each element's compact canonical JSON (sorted keys).
+  An equal-length replaced run is compared pairwise (paths use the new positions);
+  otherwise its old elements are removed (old positions) and the new ones added (new
+  positions). Arrays over 5,000 elements on either side use the matcher's bounded
+  fallback and mark the diff `approximate`.
+- **Limits**: 200 listed changes (all counted), values cut at 200 and paths at 300
+  characters (with "…"), nesting bounded by the JSON parser's depth limit. The diff is
+  computed in the worker thread with the unified diff.
+- **Fallback**: when either compared text is not valid JSON (the comparison text was cut
+  at the size limit) the change is `unified-1`. HTML changes are always `unified-1`.
+- **Word highlights** are computed in the browser (LCS over word, space and
+  punctuation tokens; lines up to 2,000 characters and 400 tokens; pairs with no shared
+  word are not highlighted), rendered as React text.
+- **Telegram**: JSON changes add "Values: X changed, Y added, Z removed".
+- **Tests**: `test_json_diff.py` (nested objects, arrays, type changes, null,
+  JSONPath lists, path escaping, bounds and large changes, the API, the V1 upgrade,
+  the constraints, the notification). `test_database.py` now also compares every CHECK
+  constraint of the models with the migrated database (Alembic's own comparison
+  ignores them).
+
 ## 4. Milestones (as in the roadmap)
 
 | # | Content | Ends with |

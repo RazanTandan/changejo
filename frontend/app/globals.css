@@ -20,6 +20,8 @@
   --changed-fg: #6a1b9a;
   --added-bg: #e6f4ea;
   --removed-bg: #fce8e6;
+  --added-word-bg: #a8dab5;
+  --removed-word-bg: #f6aea9;
   --focus: #1a73e8;
   --radius: 8px;
   --mono: ui-monospace, "Cascadia Mono", "SFMono-Regular", Consolas, monospace;
@@ -47,6 +49,8 @@
     --changed-fg: #d7aefb;
     --added-bg: #0f3320;
     --removed-bg: #451613;
+    --added-word-bg: #1f6b3d;
+    --removed-word-bg: #8c2a24;
     --focus: #8ab4f8;
   }
 }
@@ -700,6 +704,70 @@ details[open] > summary {
 .diff-notice {
   color: var(--muted);
   background: var(--surface);
+}
+
+/* Changed words inside a changed line (V3): a stronger background plus an
+   underline, so the highlight does not rely on color alone. */
+.diff-word {
+  color: inherit;
+  border-radius: 2px;
+  text-decoration: underline;
+  text-underline-offset: 0.2em;
+}
+
+.diff-added .diff-word {
+  background: var(--added-word-bg);
+}
+
+.diff-removed .diff-word {
+  background: var(--removed-word-bg);
+}
+
+.json-changes {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  max-height: 40rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+}
+
+.json-change {
+  padding: 0.45rem 0.75rem;
+  border-bottom: 1px solid var(--border);
+  overflow-wrap: anywhere;
+}
+
+.json-change:last-child {
+  border-bottom: none;
+}
+
+.json-op {
+  display: inline-block;
+  min-width: 5.5rem;
+  font-weight: 600;
+}
+
+.json-added .json-op {
+  color: var(--ok-fg);
+}
+
+.json-removed .json-op {
+  color: var(--error-fg);
+}
+
+.json-values {
+  margin-top: 0.2rem;
+  font-size: 0.85rem;
+}
+
+.json-old {
+  background: var(--removed-bg);
+}
+
+.json-new {
+  background: var(--added-bg);
 }
 
 /* --- dialog ----------------------------------------------------------------- */

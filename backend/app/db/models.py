@@ -16,6 +16,7 @@ so history can never be left orphaned.
 
 import enum
 from datetime import datetime
+from typing import Any
 
 from sqlalchemy import (
     JSON,
@@ -65,6 +66,23 @@ class ExtractionMode(enum.StrEnum):
     HTML_XPATH = "html_xpath"
     JSON_FULL = "json_full"
     JSON_PATH = "json_path"
+
+
+class DiffFormat(enum.StrEnum):
+    """Which diffs a change event has (see ``ChangeEvent.diff_format``)."""
+
+    UNIFIED_1 = "unified-1"  # the line diff (V1 onwards)
+    JSON_1 = "json-1"  # the line diff and a structural JSON diff (V3)
+
+
+# A change event has a structural JSON diff and its counts exactly when its
+# format is "json-1".
+_JSON_DIFF_PRESENT = (
+    "(diff_format = 'json-1' AND json_diff IS NOT NULL AND paths_added IS NOT NULL"
+    " AND paths_removed IS NOT NULL AND paths_changed IS NOT NULL)"
+    " OR (diff_format = 'unified-1' AND json_diff IS NULL AND paths_added IS NULL"
+    " AND paths_removed IS NULL AND paths_changed IS NULL)"
+)
 
 
 # Modes that need an expression (selector or path); the others must have none.
@@ -332,6 +350,13 @@ class ChangeEvent(Base):
         CheckConstraint(
             "previous_observation_id <> current_observation_id", name="distinct_observations"
         ),
+        CheckConstraint(_in_values("diff_format", DiffFormat), name="diff_format_valid"),
+        # A structural JSON diff and its counts exist exactly for "json-1".
+        CheckConstraint(_JSON_DIFF_PRESENT, name="json_diff_matches_format"),
+        CheckConstraint(
+            f"json_diff IS NULL OR ({_json_of_type('json_diff', 'object')})",
+            name="json_diff_is_object",
+        ),
         Index("ix_change_events_history", "monitor_id", "created_at"),
     )
 
@@ -347,6 +372,17 @@ class ChangeEvent(Base):
     diff_approximate: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
     added_lines: Mapped[int] = mapped_column(Integer, default=0)
     removed_lines: Mapped[int] = mapped_column(Integer, default=0)
+    # V3: which diffs the event has (services/json_diff.py). "unified-1": the
+    # line diff only (every V1/V2 event). "json-1": also a structural JSON
+    # diff, ``{"changes": [{"op", "path", "old", "new"}, ...], "truncated",
+    # "approximate"}``, and its counts of changed/added/removed paths.
+    diff_format: Mapped[DiffFormat] = mapped_column(
+        String(20), default=DiffFormat.UNIFIED_1, server_default=DiffFormat.UNIFIED_1.value
+    )
+    json_diff: Mapped[dict[str, Any] | None] = mapped_column(JSON(none_as_null=True))
+    paths_added: Mapped[int | None] = mapped_column(Integer)
+    paths_removed: Mapped[int | None] = mapped_column(Integer)
+    paths_changed: Mapped[int | None] = mapped_column(Integer)
 
     monitor: Mapped[Monitor] = relationship(back_populates="change_events")
     previous_observation: Mapped[Observation] = relationship(

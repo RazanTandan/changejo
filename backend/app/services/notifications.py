@@ -67,6 +67,8 @@ class ChangeNotice:
     detected_at: datetime
     added_lines: int
     removed_lines: int
+    # JSON monitors (V3): values (paths) changed, added, removed; None for pages.
+    json_paths: tuple[int, int, int] | None = None
 
 
 def format_change_message(notice: ChangeNotice, public_base_url: str | None) -> str:
@@ -77,6 +79,9 @@ def format_change_message(notice: ChangeNotice, public_base_url: str | None) -> 
         f"Detected: {notice.detected_at.strftime('%Y-%m-%d %H:%M')} UTC",
         f"Lines: +{notice.added_lines} added, -{notice.removed_lines} removed",
     ]
+    if notice.json_paths is not None:
+        changed, added, removed = notice.json_paths
+        lines.append(f"Values: {changed} changed, {added} added, {removed} removed")
     if public_base_url:
         lines.append(f"Details: {public_base_url}/changes/{notice.change_id}")
     return "\n".join(lines)

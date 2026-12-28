@@ -4,8 +4,10 @@ import Link from "next/link";
 import { use } from "react";
 
 import { DiffView } from "@/components/DiffView";
+import { JsonDiffView } from "@/components/JsonDiffView";
 import { safeHref, type IdParams } from "@/components/MonitorDetail";
 import { ErrorState, Loading, Notice, TextBlock } from "@/components/ui";
+import { summaryParts } from "@/lib/diff";
 import { describeRule, describeWatch, isJson } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
@@ -34,6 +36,11 @@ export function ChangeView({ id }: { id: string }) {
 
   const c = change.data;
   const href = safeHref(c.monitor_url);
+  const ignored = c.current_observation.ignore_rules.reduce(
+    (sum, rule) => sum + rule.match_count,
+    0,
+  );
+  const listed = (c.paths_added ?? 0) + (c.paths_removed ?? 0) + (c.paths_changed ?? 0);
   return (
     <div className="stack">
       <p>
@@ -55,10 +62,12 @@ export function ChangeView({ id }: { id: string }) {
         <dd>{formatDateTime(c.previous_observation.fetched_at)}</dd>
         <dt>Current version</dt>
         <dd>{formatDateTime(c.current_observation.fetched_at)}</dd>
-        <dt>Lines</dt>
+        <dt>Summary</dt>
         <dd>
-          <span className="count-added">+{formatCount(c.added_lines)} added</span>,{" "}
-          <span className="count-removed">−{formatCount(c.removed_lines)} removed</span>
+          {summaryParts(c).join(" · ")}
+          {ignored > 0 &&
+            ` · ${formatCount(ignored)} part${ignored === 1 ? "" : "s"} ignored by rules`}
+          {(c.diff_truncated || c.json_diff?.truncated) && " · diff cut off"}
         </dd>
       </dl>
       {c.diff_approximate && (
@@ -73,7 +82,17 @@ export function ChangeView({ id }: { id: string }) {
           text is available further down.
         </Notice>
       )}
-      <h2>What changed</h2>
+      {c.json_diff && (
+        <>
+          <h2>What changed in the data</h2>
+          <JsonDiffView
+            diff={c.json_diff}
+            total={listed}
+            selected={c.current_observation.extraction_mode === "json_path"}
+          />
+        </>
+      )}
+      <h2>{c.json_diff ? "Line by line" : "What changed"}</h2>
       {c.current_observation.ignore_case && (
         <Notice tone="info">
           This monitor ignores letter case, so the changes are shown in lower case. The full text

@@ -2,9 +2,11 @@
 
 // Unified diff shown line by line. Every line is rendered as React text, so
 // page content can never become HTML. Added/removed lines carry a visible
-// "+"/"−" marker and a screen-reader label, not just a color.
+// "+"/"−" marker and a screen-reader label, not just a color. Inside a changed
+// line pair the words that differ are highlighted (V3, lib/diff.ts), also as
+// plain text.
 
-import { parseDiff, type DiffLineKind } from "@/lib/diff";
+import { parseDiff, wordHighlights, type DiffLineKind, type WordPart } from "@/lib/diff";
 
 const MARKER: Record<DiffLineKind, string> = {
   header: "",
@@ -23,6 +25,7 @@ const SR_LABEL: Partial<Record<DiffLineKind, string>> = {
 export function DiffView({ diff }: { diff: string }) {
   const lines = parseDiff(diff).filter((line) => line.kind !== "header");
   if (lines.length === 0) return <p className="muted">No differences.</p>;
+  const words = wordHighlights(lines);
   return (
     <div className="diff" role="region" aria-label="Changes between versions" tabIndex={0}>
       {lines.map((line, index) => (
@@ -32,10 +35,30 @@ export function DiffView({ diff }: { diff: string }) {
           </span>
           {SR_LABEL[line.kind] && <span className="sr-only">{SR_LABEL[line.kind]}</span>}
           <span className="diff-text">
-            {line.kind === "hunk" ? "⋯" : line.text === "" ? " " : line.text}
+            {line.kind === "hunk" ? (
+              "⋯"
+            ) : words.has(index) ? (
+              <Words parts={words.get(index) ?? []} />
+            ) : line.text === "" ? (
+              " "
+            ) : (
+              line.text
+            )}
           </span>
         </div>
       ))}
     </div>
+  );
+}
+
+function Words({ parts }: { parts: WordPart[] }) {
+  return parts.map((part, index) =>
+    part.changed ? (
+      <mark key={index} className="diff-word">
+        {part.text}
+      </mark>
+    ) : (
+      <span key={index}>{part.text}</span>
+    ),
   );
 }

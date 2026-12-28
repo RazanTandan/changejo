@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { ChangeView, ObservationView } from "@/components/ChangeView";
@@ -152,5 +152,134 @@ describe("letter case on saved versions and changes", () => {
     render(<ChangeView id="3" />);
     await screen.findByText("What changed");
     expect(screen.queryByText(/the changes are shown in lower case/)).toBeNull();
+  });
+});
+
+describe("ChangeView summary and JSON diff", () => {
+  const observation = (overrides: Record<string, unknown>) => ({
+    id: 5,
+    monitor_id: 1,
+    url_revision: 1,
+    fetched_at: "2026-12-28T10:00:00Z",
+    requested_url: "https://example.com/api",
+    final_url: "https://example.com/api",
+    http_status_code: 200,
+    content_type: "application/json",
+    content_hash: "h",
+    text_length: 10,
+    text_truncated: false,
+    response_bytes: 100,
+    extractor_version: "1",
+    extraction_mode: "json_full",
+    extraction_expression: null,
+    match_count: null,
+    settings_version: 1,
+    comparison_format: "json-1",
+    extracted_text: "{}",
+    comparison_text: null,
+    ignore_rules: [],
+    ignore_case: false,
+    ...overrides,
+  });
+  const change = (overrides: Record<string, unknown>) => ({
+    id: 3,
+    monitor_id: 1,
+    created_at: "2026-12-28T11:00:00Z",
+    previous_observation_id: 4,
+    current_observation_id: 5,
+    added_lines: 2,
+    removed_lines: 1,
+    diff_truncated: false,
+    diff_approximate: false,
+    diff_format: "json-1",
+    paths_added: 1,
+    paths_removed: 1,
+    paths_changed: 1,
+    monitor_name: "API",
+    monitor_url: "https://example.com/api",
+    diff_text:
+      '--- previous\n+++ current\n@@ -1 +1,2 @@\n-"price": 10\n+"price": 12\n+"tag": "<b>new</b>"',
+    previous_observation: observation({ id: 4 }),
+    current_observation: observation({
+      ignore_rules: [{ kind: "jsonpath", expression: "$.time", match_count: 2 }],
+    }),
+    json_diff: {
+      changes: [
+        { op: "changed", path: "$.price", old: "10", new: "12" },
+        { op: "added", path: "$['a tag']", old: null, new: '"<b>new</b>"' },
+        { op: "removed", path: "$.items[0]", old: '{"n":1}', new: null },
+      ],
+      truncated: false,
+      approximate: false,
+    },
+    ...overrides,
+  });
+
+  it("shows a summary line and the changes by path, as text", async () => {
+    fakeApi({ "GET /changes/3": () => json(change({})) });
+    const { container } = render(<ChangeView id="3" />);
+    const label = await screen.findByText("Summary");
+    expect(label.nextElementSibling?.textContent).toBe(
+      "2 lines added, 1 removed · 1 value changed, 1 added, 1 removed · 2 parts ignored by rules",
+    );
+    expect(screen.getByText("What changed in the data")).toBeTruthy();
+    expect(screen.getByText("Line by line")).toBeTruthy();
+    const items = within(screen.getByRole("list", { name: "Changed values" })).getAllByRole(
+      "listitem",
+    );
+    expect(items.map((item) => item.textContent)).toEqual([
+      "Changed $.price10 →  became 12",
+      `Added $['a tag']"<b>new</b>"`,
+      'Removed $.items[0]was {"n":1}',
+    ]);
+    expect(container.querySelector("b")).toBeNull();
+    expect(screen.queryByText(/more change/)).toBeNull();
+    expect(screen.queryByText(/too large to match item by item/)).toBeNull();
+    expect(screen.queryByText(/\$\[0\] is the first one/)).toBeNull();
+  });
+
+  it("says how many changes are not listed, and when the diff is approximate", async () => {
+    fakeApi({
+      "GET /changes/3": () =>
+        json(
+          change({
+            paths_changed: 250,
+            json_diff: {
+              changes: [{ op: "changed", path: "$[0]", old: "1", new: "2" }],
+              truncated: true,
+              approximate: true,
+            },
+            current_observation: observation({ extraction_mode: "json_path" }),
+          }),
+        ),
+    });
+    render(<ChangeView id="3" />);
+    expect(await screen.findByText(/and 251 more changes, not listed/)).toBeTruthy();
+    expect(screen.getByText(/too large to match item by item/)).toBeTruthy();
+    expect(screen.getByText(/\$\[0\] is the first one/)).toBeTruthy();
+    expect(screen.getByText("Summary").nextElementSibling?.textContent).toBe(
+      "2 lines added, 1 removed · 250 values changed, 1 added, 1 removed · diff cut off",
+    );
+  });
+
+  it("keeps the line diff alone for page changes and old changes", async () => {
+    fakeApi({
+      "GET /changes/3": () =>
+        json(
+          change({
+            diff_format: "unified-1",
+            paths_added: null,
+            paths_removed: null,
+            paths_changed: null,
+            json_diff: null,
+          }),
+        ),
+    });
+    render(<ChangeView id="3" />);
+    expect(await screen.findByText("What changed")).toBeTruthy();
+    expect(screen.queryByText("What changed in the data")).toBeNull();
+    expect(screen.getByText("Summary").nextElementSibling?.textContent).toBe(
+      "2 lines added, 1 removed · 2 parts ignored by rules",
+    );
   });
 });

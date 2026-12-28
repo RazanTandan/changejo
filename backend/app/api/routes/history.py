@@ -9,7 +9,7 @@ from fastapi import APIRouter, Path
 
 from app.api.deps import SessionDep
 from app.api.schemas.errors import ErrorResponse
-from app.api.schemas.history import ChangeDetail, ObservationOut, ObservationSummary
+from app.api.schemas.history import ChangeDetail, JsonDiffOut, ObservationOut, ObservationSummary
 from app.api.schemas.monitors import IgnoreRuleResult
 from app.db.models import Observation
 from app.services import history
@@ -82,9 +82,14 @@ async def get_change(change_id: ItemId, session: SessionDep) -> ChangeDetail:
         removed_lines=event.removed_lines,
         diff_truncated=event.diff_truncated,
         diff_approximate=event.diff_approximate,
+        diff_format=event.diff_format,
+        paths_added=event.paths_added,
+        paths_removed=event.paths_removed,
+        paths_changed=event.paths_changed,
         monitor_name=event.monitor.name,
         monitor_url=event.monitor.url,
         diff_text=event.diff_text,
+        json_diff=JsonDiffOut.model_validate(event.json_diff) if event.json_diff else None,
         previous_observation=observation_out(event.previous_observation),
         current_observation=observation_out(event.current_observation),
     )

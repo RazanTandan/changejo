@@ -77,6 +77,15 @@ def _lines(text: str) -> list[str]:
     return text.split("\n") if text else []
 
 
+def matching_opcodes(
+    a: list[str], b: list[str], max_compare: int
+) -> tuple[list[tuple[str, int, int, int, int]], bool]:
+    """How ``a`` became ``b`` (difflib opcodes), with the bounded work
+    described above; True if the middle was too large to match item by item.
+    Also used for JSON arrays (``json_diff.py``), one canonical element per item."""
+    return _opcodes(a, b, max_compare)
+
+
 def _opcodes(a: list[str], b: list[str], max_compare_lines: int) -> tuple[list[_Opcode], bool]:
     shortest = min(len(a), len(b))
     head = 0

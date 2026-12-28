@@ -4,6 +4,7 @@ import Link from "next/link";
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 
 import { ErrorState, Loading, Pagination, RunStatusBadge } from "@/components/ui";
+import { summaryParts } from "@/lib/diff";
 import { describeWatch } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { FAILURE_LABELS, retryLabel, retryOutcome } from "@/lib/reliability";
@@ -109,6 +110,9 @@ function ChangesList({ monitorId, version }: { monitorId: number; version: numbe
                 {" "}
                 ({change.added_lines} lines added, {change.removed_lines} removed)
               </span>
+              {change.diff_format === "json-1" && change.paths_changed !== null && (
+                <span className="muted small"> · {summaryParts(change)[1]}</span>
+              )}
             </span>
           </li>
         ))}
