@@ -33,5 +33,7 @@ async def test_config_exposes_only_public_settings(tmp_path: Path) -> None:
         ],
         "extraction_timeout_seconds": 10.0,
         "extraction_max_matches": 1000,
+        "max_retries": 2,
+        "fetch_host_spacing_seconds": 2.0,
     }
     assert "secret" not in response.text and str(tmp_path) not in response.text

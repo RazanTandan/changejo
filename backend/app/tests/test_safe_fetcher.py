@@ -13,9 +13,12 @@ import asyncio
 import gzip
 import logging
 import ssl
+import time
 import zlib
 from collections.abc import AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
+from email.utils import format_datetime
 from typing import Any
 
 import aiohttp
@@ -24,13 +27,16 @@ import trustme
 from aiohttp import web
 
 from app.services.address_policy import AddressPolicy
+from app.services.host_pacing import HostPacer
 from app.services.safe_fetcher import (
     USER_AGENT,
     Accept,
     FetchError,
     FetchLimits,
     SafeFetcher,
+    Validators,
     _PinnedResolver,
+    parse_retry_after,
     system_resolve,
 )
 
@@ -132,6 +138,7 @@ def make_fetcher(
     ports: set[int] | None = None,
     ssl_context: ssl.SSLContext | None = None,
     max_concurrency: int = 4,
+    host_spacing_seconds: float = 0.0,  # tests that need pacing set it
     **limits: Any,
 ) -> SafeFetcher:
     endpoints = frozenset(("127.0.0.1", s.port) for s in (allow or []))
@@ -147,6 +154,7 @@ def make_fetcher(
         resolve=dns or FakeDNS(),
         ssl_context=ssl_context,
         max_concurrency=max_concurrency,
+        host_spacing_seconds=host_spacing_seconds,
     )
 
 
@@ -734,6 +742,339 @@ async def test_json_redirects_get_every_check_again(servers: Servers, victim: Se
     assert victim.hits == []
 
 
+# --- conditional requests (V2) ---------------------------------------------------
+
+ETAG = '"v1"'
+LAST_MODIFIED = "Wed, 21 Oct 2026 07:28:00 GMT"
+
+
+def versioned(etag: str | None = ETAG, last_modified: str | None = LAST_MODIFIED) -> Handler:
+    """Answers 304 when the client sends the current ETag or date, else 200."""
+
+    async def handler(request: web.Request) -> web.Response:
+        headers = {}
+        if etag is not None:
+            headers["ETag"] = etag
+        if last_modified is not None:
+            headers["Last-Modified"] = last_modified
+        if (etag and request.headers.get("If-None-Match") == etag) or (
+            last_modified and request.headers.get("If-Modified-Since") == last_modified
+        ):
+            return web.Response(status=304, headers=headers)
+        return web.Response(
+            text="<html><body><p>Hello</p></body></html>", content_type="text/html", headers=headers
+        )
+
+    return handler
+
+
+async def test_validators_are_returned_from_a_response(servers: Servers) -> None:
+    origin = await servers.start({"/": versioned()})
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"))
+    assert (result.etag, result.last_modified) == (ETAG, LAST_MODIFIED)
+    assert not result.not_modified
+    assert "If-None-Match" not in origin.hits[0].headers  # none were given
+
+
+async def test_conditional_request_gets_not_modified(servers: Servers) -> None:
+    origin = await servers.start({"/": versioned()})
+    validators = Validators(url=origin.url("/"), etag=ETAG, last_modified=LAST_MODIFIED)
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), validators=validators)
+    assert result.not_modified and result.status_code == 304 and result.body == b""
+    assert origin.hits[0].headers["If-None-Match"] == ETAG
+    assert origin.hits[0].headers["If-Modified-Since"] == LAST_MODIFIED
+
+
+async def test_only_last_modified_is_enough(servers: Servers) -> None:
+    origin = await servers.start({"/": versioned(etag=None)})
+    validators = Validators(url=origin.url("/"), last_modified=LAST_MODIFIED)
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), validators=validators)
+    assert result.not_modified
+    assert "If-None-Match" not in origin.hits[0].headers
+
+
+async def test_a_server_that_ignores_validators_sends_the_page(servers: Servers) -> None:
+    origin = await servers.start({"/": html})
+    validators = Validators(url=origin.url("/"), etag=ETAG)
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), validators=validators)
+    assert not result.not_modified and b"Hello" in result.body
+    assert result.etag is None
+
+
+async def test_304_without_validators_is_an_error(servers: Servers) -> None:
+    async def always_304(request: web.Request) -> web.Response:
+        return web.Response(status=304)
+
+    origin = await servers.start({"/": always_304})
+    error = await expect_error(make_fetcher(allow=[origin]), origin.url("/"), "http_error")
+    assert error.http_status == 304
+    # Validators for another URL are not "sent", so a 304 is still an error.
+    with pytest.raises(FetchError) as info:
+        await make_fetcher(allow=[origin]).fetch(
+            origin.url("/"), validators=Validators(url=origin.url("/other"), etag=ETAG)
+        )
+    assert info.value.code == "http_error"
+
+
+async def test_validators_go_only_to_the_url_that_sent_them(
+    servers: Servers,
+) -> None:
+    final = await servers.start({"/page": versioned()})
+    start = await servers.start({"/": redirect_to(final.url("/page"))})
+    fetcher = make_fetcher(allow=[start, final])
+    validators = Validators(url=final.url("/page"), etag=ETAG, last_modified=LAST_MODIFIED)
+    result = await fetcher.fetch(start.url("/"), validators=validators)
+    assert result.not_modified
+    assert "If-None-Match" not in start.hits[0].headers  # not to the first hop
+    assert "If-Modified-Since" not in start.hits[0].headers
+    assert final.hits[0].headers["If-None-Match"] == ETAG
+
+
+async def test_validators_never_follow_a_redirect_to_another_site(servers: Servers) -> None:
+    other = await servers.start({"/{tail:.*}": versioned()})
+    origin = await servers.start({"/": redirect_to(other.url("/"))})
+    validators = Validators(url=origin.url("/"), etag=ETAG, last_modified=LAST_MODIFIED)
+    result = await make_fetcher(allow=[origin, other]).fetch(origin.url("/"), validators=validators)
+    assert not result.not_modified
+    assert origin.hits[0].headers["If-None-Match"] == ETAG
+    assert "If-None-Match" not in other.hits[0].headers
+    assert "If-Modified-Since" not in other.hits[0].headers
+
+
+@pytest.mark.parametrize(
+    "etag",
+    [
+        "v1",  # not quoted
+        '"a"b"',
+        '"with space"',
+        '"' + "x" * 300 + '"',
+        'W/"ok"; x',
+        '"caf\u00e9"',
+    ],
+)
+async def test_malformed_etags_are_not_kept(servers: Servers, etag: str) -> None:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = web.StreamResponse(headers={"Content-Type": "text/html"})
+        response.headers["ETag"] = etag.encode("utf-8").decode("latin-1")
+        await response.prepare(request)
+        await response.write(b"<p>x</p>")
+        return response
+
+    origin = await servers.start({"/": handler})
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"))
+    assert result.etag is None
+
+
+@pytest.mark.parametrize("etag", ['"v1"', 'W/"v1"', '""', '"a-b_c.123"'])
+async def test_standard_etags_are_kept(servers: Servers, etag: str) -> None:
+    origin = await servers.start({"/": versioned(etag=etag)})
+    assert (await make_fetcher(allow=[origin]).fetch(origin.url("/"))).etag == etag
+
+
+@pytest.mark.parametrize(
+    "date",
+    [
+        "yesterday",
+        "Wed, 99 Foo 2026 07:28:00 GMT",
+        "x" * 100,
+        "",
+        # A valid date, but longer than any real one: not kept (the column is bounded).
+        "Wed, 21 Oct 2026 07:28:00 +0000 (" + "x" * 60 + ")",
+    ],
+)
+async def test_malformed_last_modified_is_not_kept(servers: Servers, date: str) -> None:
+    origin = await servers.start({"/": versioned(etag=None, last_modified=date)})
+    assert (await make_fetcher(allow=[origin]).fetch(origin.url("/"))).last_modified is None
+
+
+@pytest.mark.parametrize(
+    "validators",
+    [
+        Validators(url="", etag='"v1"\r\nX-Injected: 1'),
+        Validators(url="", etag="unquoted"),
+        Validators(url="", last_modified="not a date"),
+        Validators(url="", last_modified="Wed, 21 Oct 2026 07:28:00 GMT\r\nX-Injected: 1"),
+    ],
+)
+async def test_bad_stored_validators_are_never_sent(
+    servers: Servers, validators: Validators
+) -> None:
+    origin = await servers.start({"/": versioned()})
+    bad = Validators(origin.url("/"), validators.etag, validators.last_modified)
+    result = await make_fetcher(allow=[origin]).fetch(origin.url("/"), validators=bad)
+    assert not result.not_modified
+    headers = origin.hits[0].headers
+    assert "If-None-Match" not in headers and "If-Modified-Since" not in headers
+    assert "X-Injected" not in headers
+
+
+# --- Retry-After (V2) ------------------------------------------------------------
+
+
+def status_with_retry_after(status: int, value: str | None) -> Handler:
+    async def handler(request: web.Request) -> web.Response:
+        headers = {"Retry-After": value} if value is not None else {}
+        return web.Response(status=status, headers=headers, text="busy")
+
+    return handler
+
+
+@pytest.mark.parametrize(
+    ("status", "value", "expected"),
+    [
+        (429, "120", 120),
+        (503, "0", 0),
+        (429, "99999999", 3600),  # clamped: a server cannot push checks back for days
+        (429, "soon", None),
+        (429, "-5", None),
+        (429, "1.5", None),
+        (429, None, None),
+        (500, "120", None),  # only read on 429 and 503
+        (502, "120", None),
+    ],
+)
+async def test_retry_after_is_read_and_clamped(
+    servers: Servers, status: int, value: str | None, expected: int | None
+) -> None:
+    origin = await servers.start({"/": status_with_retry_after(status, value)})
+    error = await expect_error(make_fetcher(allow=[origin]), origin.url("/"), "http_error")
+    assert error.http_status == status
+    assert error.retry_after_seconds == expected
+
+
+async def test_retry_after_as_an_http_date(servers: Servers) -> None:
+    later = format_datetime(datetime.now(UTC) + timedelta(seconds=90), usegmt=True)
+    origin = await servers.start({"/": status_with_retry_after(503, later)})
+    error = await expect_error(make_fetcher(allow=[origin]), origin.url("/"), "http_error")
+    assert error.retry_after_seconds is not None and 85 <= error.retry_after_seconds <= 91
+
+
+NOW = datetime(2026, 12, 28, 12, 0, 0, tzinfo=UTC)
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Mon, 28 Dec 2026 12:02:00 GMT", 120),
+        ("Monday, 28-Dec-26 12:02:00 GMT", 120),  # obsolete RFC 850 form
+        ("Mon Dec 28 12:02:00 2026", 120),  # asctime form (no zone: GMT)
+        ("Mon, 28 Dec 2026 11:00:00 GMT", 0),  # in the past
+        ("Fri, 01 Jan 2027 00:00:00 GMT", 3600),  # far ahead: clamped
+        ("  60  ", 60),
+        ("", None),
+        ("６０", None),  # non-ASCII digits
+        ("Mon, 32 Dec 2026 12:02:00 GMT", None),
+        ("x" * 1000, None),
+    ],
+)
+def test_parse_retry_after(value: str, expected: int | None) -> None:
+    assert parse_retry_after(value, now=NOW) == expected
+
+
+# --- per-host pacing (V2) --------------------------------------------------------
+
+
+def timed(log: list[tuple[str, float, float]]) -> Handler:
+    async def handler(request: web.Request) -> web.Response:
+        began = time.monotonic()
+        await asyncio.sleep(0.05)
+        log.append((request.host.split(":")[0], began, time.monotonic()))
+        return await html(request)
+
+    return handler
+
+
+async def test_requests_to_one_host_are_spaced_and_one_at_a_time(servers: Servers) -> None:
+    log: list[tuple[str, float, float]] = []
+    origin = await servers.start({"/": timed(log)})
+    dns = FakeDNS({"site.test": ["127.0.0.1"]})
+    fetcher = make_fetcher(dns=dns, allow=[origin], host_spacing_seconds=0.4)
+    await asyncio.gather(*(fetcher.fetch(origin.url("/", host="site.test")) for _ in range(3)))
+    spans = sorted((began, ended) for _, began, ended in log)
+    assert len(spans) == 3
+    for (_, ended), (began, _) in zip(spans, spans[1:], strict=False):
+        assert began - ended >= 0.35, "requests to one host were not spaced apart"
+
+
+async def test_different_hosts_are_not_held_up(servers: Servers) -> None:
+    log: list[tuple[str, float, float]] = []
+    origin = await servers.start({"/": timed(log)})
+    dns = FakeDNS({"a.test": ["127.0.0.1"], "b.test": ["127.0.0.1"]})
+    fetcher = make_fetcher(dns=dns, allow=[origin], host_spacing_seconds=5)
+    started = time.monotonic()
+    await asyncio.gather(
+        fetcher.fetch(origin.url("/", host="a.test")), fetcher.fetch(origin.url("/", host="b.test"))
+    )
+    assert time.monotonic() - started < 2
+
+
+async def test_redirects_of_one_fetch_are_not_spaced(servers: Servers) -> None:
+    origin = await servers.start({"/": redirect_to("/page"), "/page": html})
+    fetcher = make_fetcher(allow=[origin], host_spacing_seconds=5)
+    started = time.monotonic()
+    result = await fetcher.fetch(origin.url("/"))
+    assert result.redirect_count == 1 and time.monotonic() - started < 2
+    # A second fetch of the same host does wait.
+    started = time.monotonic()
+    second = asyncio.create_task(fetcher.fetch(origin.url("/page")))
+    await asyncio.sleep(1)
+    assert not second.done()
+    second.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await second
+
+
+async def test_the_time_limit_covers_the_whole_redirect_chain(servers: Servers) -> None:
+    async def slow_redirect(request: web.Request) -> web.Response:
+        await asyncio.sleep(0.4)
+        hop = int(request.match_info["n"])
+        if hop < 4:
+            raise web.HTTPFound(f"/hop/{hop + 1}")
+        return await html(request)
+
+    origin = await servers.start({"/hop/{n}": slow_redirect})
+    fetcher = make_fetcher(allow=[origin], total_timeout_seconds=1.0)
+    # Each hop is fast enough on its own; together they exceed the limit.
+    await expect_error(fetcher, origin.url("/hop/1"), "timeout")
+
+
+async def test_waiting_for_a_host_does_not_use_up_the_time_limit(servers: Servers) -> None:
+    origin = await servers.start({"/": html})
+    fetcher = make_fetcher(allow=[origin], host_spacing_seconds=1.2, total_timeout_seconds=1.0)
+    results = await asyncio.gather(*(fetcher.fetch(origin.url("/")) for _ in range(2)))
+    assert [r.status_code for r in results] == [200, 200]
+
+
+async def test_pacer_forgets_idle_hosts() -> None:
+    clock = [0.0]
+    pacer = HostPacer(1.0, clock=lambda: clock[0])
+    for i in range(300):
+        async with pacer.turn(f"h{i}.test", object()):
+            pass
+    clock[0] = 10.0
+    async with pacer.turn("last.test", object()):
+        pass
+    assert len(pacer._last) <= 257
+    assert not pacer._locks and not pacer._users
+
+
+async def test_cancelled_waiter_leaves_no_state() -> None:
+    pacer = HostPacer(30.0)
+    async with pacer.turn("a.test", object()):
+        pass
+    waiter = asyncio.create_task(_enter(pacer, "a.test"))
+    await asyncio.sleep(0.05)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    assert not pacer._locks and not pacer._users
+
+
+async def _enter(pacer: HostPacer, host: str) -> None:
+    async with pacer.turn(host, object()):
+        pass
+
+
 # --- TLS ----------------------------------------------------------------------
 
 
@@ -814,8 +1155,11 @@ async def test_global_concurrency_limit(servers: Servers) -> None:
         return await html(request)
 
     origin = await servers.start({"/": handler})
-    fetcher = make_fetcher(allow=[origin], max_concurrency=2)
-    await asyncio.gather(*(fetcher.fetch(origin.url("/")) for _ in range(6)))
+    # Six different hosts (one request per host at a time is the pacer's rule).
+    hosts = [f"site{i}.test" for i in range(6)]
+    dns = FakeDNS({host: ["127.0.0.1"] for host in hosts})
+    fetcher = make_fetcher(dns=dns, allow=[origin], max_concurrency=2)
+    await asyncio.gather(*(fetcher.fetch(origin.url("/", host=host)) for host in hosts))
     assert state["peak"] == 2
 
 

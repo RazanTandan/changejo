@@ -24,6 +24,9 @@ export interface PublicConfig {
   extraction_modes: ExtractionMode[];
   extraction_timeout_seconds: number;
   extraction_max_matches: number;
+  /** Retries of one scheduled check after temporary failures (V2). */
+  max_retries: number;
+  fetch_host_spacing_seconds: number;
 }
 
 export interface FieldError {
@@ -59,6 +62,8 @@ export interface Monitor {
   last_success_at: string | null;
   last_status: MonitorStatus;
   last_error: string | null;
+  /** Retries done for the current scheduled check (V2); then next_check_at is the retry. */
+  retry_attempt: number;
 }
 
 export interface Page<T> {
@@ -98,7 +103,36 @@ export interface CheckRun {
   error_code: string | null;
   error_message: string | null;
   observation_id: number | null;
+  /** V2: 1 for a scheduled check, 2 and 3 for its retries. */
+  attempt: number;
+  /** V2: the website answered 304 (nothing changed, nothing downloaded). */
+  not_modified: boolean;
+  retry_after_seconds: number | null;
+  retry_at: string | null;
+  failure_category: FailureCategory | null;
+  temporary_failure: boolean | null;
 }
+
+export type FailureCategory =
+  | "dns"
+  | "connection"
+  | "timeout"
+  | "tls"
+  | "blocked"
+  | "redirect"
+  | "rate_limited"
+  | "server_error"
+  | "client_error"
+  | "invalid_response"
+  | "too_large"
+  | "content_type"
+  | "invalid_json"
+  | "invalid_expression"
+  | "no_matches"
+  | "extraction"
+  | "interrupted"
+  | "settings_changed"
+  | "internal";
 
 export interface ObservationSummary {
   id: number;

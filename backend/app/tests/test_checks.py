@@ -30,6 +30,7 @@ from app.services.safe_fetcher import (
     FetchLimits,
     FetchResult,
     SafeFetcher,
+    Validators,
 )
 from app.tests.conftest import make_settings
 
@@ -52,15 +53,43 @@ class StubWebsite(SafeFetcher):
         self.calls: list[str] = []
         self.accepts: list[str] = []  # what each fetch asked for ("html" or "json")
         self.content_type = "text/html"
+        # Conditional requests: the ETag / Last-Modified this "website" sends,
+        # and the validators each fetch was given.
+        self.etag: str | None = None
+        self.last_modified: str | None = None
+        self.validators: list[Validators | None] = []
 
-    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
+    async def fetch(
+        self, url: str, *, accept: Accept = "html", validators: Validators | None = None
+    ) -> FetchResult:
         self.calls.append(url)
         self.accepts.append(accept)
+        self.validators.append(validators)
         self.entered.set()
         if self.gate is not None:
             await self.gate.wait()
         if self.error is not None:
             raise self.error
+        if (
+            validators is not None
+            and validators.url == url
+            and self.etag is not None
+            and validators.etag == self.etag
+        ):
+            return FetchResult(
+                requested_url=url,
+                final_url=url,
+                status_code=304,
+                content_type=None,
+                charset=None,
+                body=b"",
+                response_bytes=0,
+                redirect_count=0,
+                duration_ms=1,
+                not_modified=True,
+                etag=self.etag,
+                last_modified=self.last_modified,
+            )
         return FetchResult(
             requested_url=url,
             final_url=url,
@@ -71,6 +100,8 @@ class StubWebsite(SafeFetcher):
             response_bytes=len(self.body),
             redirect_count=0,
             duration_ms=1,
+            etag=self.etag,
+            last_modified=self.last_modified,
         )
 
 
@@ -597,7 +628,7 @@ async def test_late_interruption_does_not_overwrite_a_saved_result(
     run = await check(client, monitor["id"])
     runner: CheckRunner = app.state.check_runner
     started = checks_module._Started(
-        run["id"], monitor["id"], monitor["url"], 1, FULL_PAGE, ts(run["started_at"])
+        run["id"], monitor["id"], monitor["url"], 1, FULL_PAGE, ts(run["started_at"]), 1, None
     )
     await runner._record_interrupted(started)
 

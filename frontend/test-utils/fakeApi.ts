@@ -32,6 +32,8 @@ export const CONFIG = {
   extraction_modes: ["html_full_page", "html_css_selector", "html_xpath", "json_full", "json_path"],
   extraction_timeout_seconds: 10,
   extraction_max_matches: 1000,
+  max_retries: 2,
+  fetch_host_spacing_seconds: 2,
 };
 
 export function monitor(overrides: Record<string, unknown> = {}) {
@@ -51,6 +53,7 @@ export function monitor(overrides: Record<string, unknown> = {}) {
     last_success_at: "2026-12-10T12:00:00Z",
     last_status: "unchanged",
     last_error: null,
+    retry_attempt: 0,
     ...overrides,
   };
 }

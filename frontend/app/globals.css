@@ -159,6 +159,12 @@ main.container > h1 {
   font-size: 0.9rem;
 }
 
+/* What happens after a failed check (retry time), on its own line. */
+.retry-note {
+  display: block;
+  margin-top: 0.25rem;
+}
+
 .break {
   overflow-wrap: anywhere;
 }

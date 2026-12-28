@@ -6,6 +6,7 @@ from pydantic import BaseModel
 from app.api.deps import SettingsDep
 from app.db.models import ExtractionMode
 from app.services.extraction_config import AVAILABLE_MODES
+from app.services.retry_policy import MAX_RETRIES
 
 router = APIRouter(tags=["config"])
 
@@ -19,6 +20,9 @@ class PublicConfig(BaseModel):
     extraction_modes: list[ExtractionMode]
     extraction_timeout_seconds: float
     extraction_max_matches: int
+    # Retries of one scheduled check after temporary failures (V2).
+    max_retries: int
+    fetch_host_spacing_seconds: float
 
 
 @router.get("/config", response_model=PublicConfig)
@@ -32,4 +36,6 @@ async def get_config(settings: SettingsDep) -> PublicConfig:
         extraction_modes=[mode for mode in ExtractionMode if mode in AVAILABLE_MODES],
         extraction_timeout_seconds=settings.extraction_timeout_seconds,
         extraction_max_matches=settings.extraction_max_matches,
+        max_retries=MAX_RETRIES,
+        fetch_host_spacing_seconds=settings.fetch_host_spacing_seconds,
     )

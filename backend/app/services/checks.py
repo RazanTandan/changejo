@@ -35,10 +35,26 @@ nothing is saved. If it was paused, the result is saved but no next check is
 scheduled.
 
 Next check: ``last_attempt_at + interval`` (never in the past), for success
-and failure alike. Failures are simply retried at the normal interval. This
-also coalesces missed schedules: after downtime an overdue monitor gets one
-check, and the next one is a full interval after it (no burst of catch-up
-checks).
+and permanent failures. This also coalesces missed schedules: after downtime
+an overdue monitor gets one check, and the next one is a full interval after
+it (no burst of catch-up checks).
+
+Retries (V2, rules in ``retry_policy.py``): after a temporary failure (e.g.
+timeout, HTTP 503) the next check is a retry a few minutes later instead, and
+``Monitor.retry_attempt`` counts it; the run records ``retry_at``. Each
+attempt is its own CheckRun (``attempt`` 1, 2, 3). The state is just
+``next_check_at`` and the counter in the database, so it survives restarts,
+and retries go through the scheduler like any check (same concurrency limit
+and per-host pacing). Only a successful attempt can save an observation or a
+change, so retries can never report a change twice.
+
+Conditional requests (V2): after a successful check the monitor keeps the
+response's ETag / Last-Modified and the URL that sent them. The next check
+sends them only if the last saved text for the current settings was made by
+today's extraction rules; a 304 "not modified" then counts as ``unchanged``
+(``not_modified``), with no new observation. Any change of URL or settings
+clears them (``services/monitors.py``). Comparison is still by content hash:
+a new ETag with the same text is ``unchanged``.
 
 Stopped checks: if a check is cancelled (e.g. at shutdown), its run is
 recorded as failed with code ``interrupted`` and the monitor's schedule is not
@@ -52,6 +68,7 @@ saved result is never touched.
 
 import asyncio
 import logging
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -72,14 +89,15 @@ from app.db.models import (
     Observation,
 )
 from app.db.session import begin_write
-from app.services.content import PageContent
+from app.services.content import EXTRACTOR_VERSIONS, PageContent
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
 from app.services.extraction_config import ExtractionConfig, accepts, needs_expression
 from app.services.extraction_errors import NO_MATCHES, ExtractionError
 from app.services.extraction_runner import ExtractionRunner
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
-from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
+from app.services.retry_policy import MAX_RETRIES, is_temporary, retry_delay_seconds
+from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher, Validators
 
 logger = logging.getLogger(__name__)
 
@@ -115,6 +133,16 @@ class _Started:
     url_revision: int
     config: ExtractionConfig
     started_at: datetime
+    attempt: int
+    validators: Validators | None
+
+
+@dataclass(frozen=True)
+class _Failure:
+    code: str
+    message: str
+    http_status: int | None = None
+    retry_after_seconds: int | None = None
 
 
 @dataclass(frozen=True)
@@ -138,12 +166,14 @@ class CheckRunner:
         clock: Callable[[], datetime] = utcnow,
         notifier: TelegramNotifier | None = None,
         extraction: ExtractionRunner | None = None,
+        jitter: Callable[[], float] = lambda: random.uniform(-1.0, 1.0),  # noqa: S311
     ) -> None:
         self._sessionmaker = sessionmaker
         self._fetcher = fetcher
         self._settings = settings
         self._extraction = extraction or ExtractionRunner.from_settings(settings)
         self._clock = clock
+        self._jitter = jitter  # spreads retries (not security-relevant randomness)
         self._notifier = notifier
         self._running: set[int] = set()
         self._notifications: set[asyncio.Task[None]] = set()
@@ -251,7 +281,11 @@ class CheckRunner:
     async def _process(self, started: _Started) -> CheckRun:
         monitor_id = started.monitor_id
         try:
-            fetched = await self._fetcher.fetch(started.url, accept=accepts(started.config.mode))
+            fetched = await self._fetcher.fetch(
+                started.url, accept=accepts(started.config.mode), validators=started.validators
+            )
+            if fetched.not_modified:
+                return await self._finish_not_modified(started, fetched)
             content = await self._extraction.run(fetched.body, fetched.charset, started.config)
             if needs_expression(started.config.mode) and content.match_count == 0:
                 raise ExtractionError(NO_MATCHES, _no_matches_message(started.config))
@@ -268,18 +302,20 @@ class CheckRunner:
                 )
         except FetchError as exc:
             return await self._finish(
-                started, error=(exc.code, exc.message), http_status=exc.http_status
+                started,
+                error=_Failure(exc.code, exc.message, exc.http_status, exc.retry_after_seconds),
             )
         except ExtractionError as exc:
             return await self._finish(
-                started, error=(exc.code, exc.message), http_status=fetched.status_code
+                started, error=_Failure(exc.code, exc.message, fetched.status_code)
             )
         except Exception:
             # Never leave a run stuck in "running" because of a bug; the
             # details go to the log, not to the API.
             logger.exception("Unexpected error while checking monitor %s", monitor_id)
             return await self._finish(
-                started, error=(ERROR_INTERNAL, "Unexpected error while processing the page")
+                started,
+                error=_Failure(ERROR_INTERNAL, "Unexpected error while processing the page"),
             )
         try:
             return await self._finish(
@@ -292,8 +328,26 @@ class CheckRunner:
             # observation/change). Record the attempt as failed instead.
             logger.exception("Could not save the result of checking monitor %s", monitor_id)
             return await self._finish(
-                started, error=(ERROR_INTERNAL, "Unexpected error while saving the result")
+                started, error=_Failure(ERROR_INTERNAL, "Unexpected error while saving the result")
             )
+
+    async def _finish_not_modified(self, started: _Started, fetched: FetchResult) -> CheckRun:
+        """304: the website confirms the last saved text is still current."""
+        previous = await self._latest_observation(started)
+        if previous is None or not _validators_apply(previous, started.config):
+            # Validators are only sent when they apply (see _start), so only an
+            # edit racing this check gets here. Its new settings need a full fetch.
+            return await self._finish(
+                started,
+                error=_Failure(
+                    "bad_response",
+                    "The website answered “not modified”, but there is no saved text "
+                    "to keep; the next check fetches the page in full",
+                    fetched.status_code,
+                ),
+                clear_validators=True,
+            )
+        return await self._finish(started, fetched=fetched, previous=previous)
 
     async def _start(self, monitor_id: int) -> _Started:
         async with self._sessionmaker() as session:
@@ -304,12 +358,28 @@ class CheckRunner:
             if not monitor.is_active:
                 raise MonitorPausedError()
             now = self._clock()
-            run = CheckRun(monitor_id=monitor_id, started_at=now, status=CheckRunStatus.RUNNING)
+            attempt = monitor.retry_attempt + 1
+            run = CheckRun(
+                monitor_id=monitor_id,
+                started_at=now,
+                status=CheckRunStatus.RUNNING,
+                attempt=attempt,
+            )
             session.add(run)
             monitor.last_attempt_at = now
-            await session.commit()
             config = ExtractionConfig(monitor.extraction_mode, monitor.extraction_expression)
-            return _Started(run.id, monitor_id, monitor.url, monitor.url_revision, config, now)
+            validators = await _usable_validators(session, monitor, config)
+            await session.commit()
+            return _Started(
+                run.id,
+                monitor_id,
+                monitor.url,
+                monitor.url_revision,
+                config,
+                now,
+                attempt,
+                validators,
+            )
 
     async def _latest_observation(self, started: _Started) -> _Previous | None:
         async with self._sessionmaker() as session:
@@ -340,9 +410,9 @@ class CheckRunner:
         content: PageContent | None = None,
         previous: _Previous | None = None,
         diff: DiffResult | None = None,
-        error: tuple[str, str] | None = None,
-        http_status: int | None = None,
+        error: _Failure | None = None,
         interrupted: bool = False,
+        clear_validators: bool = False,
     ) -> CheckRun:
         async with self._sessionmaker() as session:
             await begin_write(session)
@@ -381,24 +451,55 @@ class CheckRunner:
                 await session.commit()
                 return run
 
-            if error is not None or fetched is None or content is None:
-                code, message = error or (ERROR_INTERNAL, "Unexpected error")
+            if clear_validators:
+                _set_validators(monitor, None)
+            regular = max(
+                now, started.started_at + timedelta(seconds=monitor.check_interval_seconds)
+            )
+            retry_at = None
+            if fetched is not None and fetched.not_modified and previous is not None:
+                _save_not_modified(monitor, run, fetched, previous, now)
+            elif error is not None or fetched is None or content is None:
+                failure = error or _Failure(ERROR_INTERNAL, "Unexpected error")
                 run.status = CheckRunStatus.FAILED
-                run.error_code = code
-                run.error_message = _bounded(message)
-                run.http_status_code = http_status
+                run.error_code = failure.code
+                run.error_message = _bounded(failure.message)
+                run.http_status_code = failure.http_status
+                run.retry_after_seconds = failure.retry_after_seconds
                 monitor.last_status = MonitorStatus.FAILED
                 monitor.last_error = run.error_message
+                retry_at = self._retry_time(started, failure, now, regular)
             else:
                 await _save_success(
                     session, started, monitor, run, fetched, content, previous, diff, now
                 )
 
-            if monitor.is_active:
-                due = started.started_at + timedelta(seconds=monitor.check_interval_seconds)
-                monitor.next_check_at = max(now, due)
+            if monitor.is_active and retry_at is not None:
+                run.retry_at = retry_at
+                monitor.retry_attempt = started.attempt  # retries done so far
+                monitor.next_check_at = retry_at
+            else:
+                # Success, a permanent failure, retries used up, or paused: the
+                # current scheduled check is over.
+                monitor.retry_attempt = 0
+                if monitor.is_active:
+                    monitor.next_check_at = regular
             await session.commit()
             return run
+
+    def _retry_time(
+        self, started: _Started, failure: _Failure, now: datetime, regular: datetime
+    ) -> datetime | None:
+        """When to retry this failed attempt, or None (see retry_policy.py)."""
+        retry = started.attempt  # attempt 1 failed -> retry 1
+        if retry > MAX_RETRIES or not is_temporary(failure.code, failure.http_status):
+            return None
+        delay = retry_delay_seconds(
+            retry, retry_after_seconds=failure.retry_after_seconds, jitter=self._jitter()
+        )
+        retry_at = now + timedelta(seconds=delay)
+        # Never later than the regular check would have been: then it is that check.
+        return retry_at if retry_at < regular else None
 
 
 async def _save_success(
@@ -415,6 +516,7 @@ async def _save_success(
     run.http_status_code = fetched.status_code
     monitor.last_success_at = now
     monitor.last_error = None
+    _set_validators(monitor, fetched)
 
     comparable = previous is not None and _comparable(previous, content, started.config)
     if previous is not None and comparable and previous.content_hash == content.content_hash:
@@ -466,6 +568,72 @@ async def _save_success(
         # would differ even though the page did not): this is the new baseline.
         run.status = CheckRunStatus.BASELINE
         monitor.last_status = MonitorStatus.UNCHANGED
+
+
+def _save_not_modified(
+    monitor: Monitor, run: CheckRun, fetched: FetchResult, previous: _Previous, now: datetime
+) -> None:
+    run.status = CheckRunStatus.UNCHANGED
+    run.not_modified = True
+    run.http_status_code = fetched.status_code
+    run.observation_id = previous.id
+    monitor.last_status = MonitorStatus.UNCHANGED
+    monitor.last_success_at = now
+    monitor.last_error = None
+    # A 304 may carry updated validators for the same version; keep the rest.
+    if fetched.etag is not None:
+        monitor.http_etag = fetched.etag
+    if fetched.last_modified is not None:
+        monitor.http_last_modified = fetched.last_modified
+
+
+def _set_validators(monitor: Monitor, fetched: FetchResult | None) -> None:
+    """Keep the validators of a successful full response (or clear them)."""
+    if fetched is None or (fetched.etag is None and fetched.last_modified is None):
+        monitor.http_etag = monitor.http_last_modified = monitor.http_validators_url = None
+        return
+    monitor.http_etag = fetched.etag
+    monitor.http_last_modified = fetched.last_modified
+    monitor.http_validators_url = fetched.final_url
+
+
+async def _usable_validators(
+    session: AsyncSession, monitor: Monitor, config: ExtractionConfig
+) -> Validators | None:
+    """The stored validators, if a 304 may stand for the last saved text."""
+    if monitor.http_validators_url is None or (
+        monitor.http_etag is None and monitor.http_last_modified is None
+    ):
+        return None
+    latest = await session.scalar(
+        select(Observation)
+        .where(
+            Observation.monitor_id == monitor.id,
+            Observation.url_revision == monitor.url_revision,
+        )
+        .order_by(Observation.fetched_at.desc(), Observation.id.desc())
+        .limit(1)
+    )
+    if latest is None:
+        return None
+    previous = _Previous(
+        latest.id,
+        latest.content_hash,
+        latest.extracted_text,
+        latest.extractor_version,
+        ExtractionConfig(latest.extraction_mode, latest.extraction_expression),
+    )
+    if not _validators_apply(previous, config):
+        return None
+    return Validators(monitor.http_validators_url, monitor.http_etag, monitor.http_last_modified)
+
+
+def _validators_apply(previous: _Previous, config: ExtractionConfig) -> bool:
+    """A 304 means "same response as before": that stands for the last saved
+    text only if the text was made by today's rules from the same settings."""
+    return previous.config == config and previous.extractor_version == EXTRACTOR_VERSIONS.get(
+        config.mode
+    )
 
 
 def _no_matches_message(config: ExtractionConfig) -> str:

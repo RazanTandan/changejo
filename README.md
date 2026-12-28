@@ -10,9 +10,11 @@ text changes and shows what changed.
 > and with Docker Compose; the final release check (fresh install, acceptance
 > checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
 >
-> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–3:
+> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–4:
 > a monitor can watch the whole page (the default, as in V1) or only part of it, chosen
 > with a CSS selector or an XPath expression; or a JSON API, whole or with JSONPath.
+> Temporary failures are retried, websites are asked politely (pacing, `Retry-After`,
+> "not modified" responses), and the check history explains every failure.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -127,7 +129,8 @@ Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/a
   runs right away and becomes the baseline (no change is reported for it). An invalid
   or blocked URL (for example a private network address) cannot be saved. If the site
   itself fails (timeout, error page, not HTML), you can still save it; failed checks
-  are shown in its history and retried at the normal interval.
+  are shown in its history (with the kind of problem in plain words), and temporary
+  failures are retried a few minutes later (see "Retries" below).
 - **Monitor page**: **Check now**, **Pause**/**Resume**, **Edit** (name, interval),
   **Change URL** (starts a new baseline), and **Delete** (asks for confirmation; removes
   all history). Tabs show detected **Changes**, the **Check history** (including
@@ -330,7 +333,8 @@ Monitors are checked automatically (see "Scheduling" below);
      together (all or nothing).
 3. A failed fetch is recorded as a **failed** run with an error code. It never replaces
    or deletes saved text. So is a selector that matches nothing (`no_matches`).
-4. The next check is due one interval after this check started.
+4. The next check is due one interval after this check started; after a temporary
+   failure, a retry comes first (see "Retries").
 
 Rules:
 
@@ -359,12 +363,50 @@ History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest fi
 - After a restart, the first look happens immediately, so anything that became due while
   the backend was down is checked. Missed checks are **not** replayed one by one: an
   overdue monitor is checked once, and its next check is one interval later.
-- A failed check is retried at the monitor's normal interval (no rapid retries).
+- A failed check is retried only if the problem is temporary (see "Retries"); other
+  failures wait for the next regular check.
 - Stopping the backend: running checks get `APP_SHUTDOWN_GRACE_SECONDS` (default 10) to
   finish; any still running are stopped, recorded as `interrupted`, and checked again
   after the next start.
 - Run **one** backend process only. The scheduler is not designed for several copies.
 - `APP_SCHEDULER_ENABLED=false` turns automatic checks off (for troubleshooting).
+
+## Retries
+
+Some failures are temporary and worth asking again; others never go away by asking.
+
+| Retried (temporary) | Not retried (permanent) |
+|---|---|
+| DNS lookup timed out (`dns_timeout`), could not connect (`connect_error`), timed out (`timeout`), invalid/incomplete response (`bad_response`), HTTP 429, 500, 502, 503, 504 | blocked or invalid URLs, unknown hostname, TLS errors, other HTTP errors (404, 403, …), refused redirects, too large, wrong content type, invalid JSON, invalid expressions, no matches, extraction limits, internal errors |
+
+- At most **2 retries** per scheduled check, after about **1** and **5 minutes**
+  (±20 % at random, so monitors that failed together don't all retry at once). Each
+  attempt is its own entry in the check history ("Retry 1", "Retry 2").
+- `Retry-After` from the website (on 429/503, in seconds or as a date) is respected,
+  up to one hour. A retry is never later than the monitor's next regular check: then
+  that check simply happens instead. So a retry may come sooner than the minimum
+  interval, but retries never add up to more than the monitor's own interval.
+- Retries are stored in the database (`next_check_at` and a counter), so they survive a
+  restart, and they go through the scheduler like any check (same limits). Pausing or
+  editing a monitor cancels a pending retry. Only a successful attempt saves text or
+  reports a change, so a change is never reported twice.
+- **Pacing**: ChangeJo sends at most one request to a website at a time, with at least
+  `APP_FETCH_HOST_SPACING_SECONDS` (default 2) between them, so many monitors (or
+  retries) on one site never hammer it. The redirects of one request follow each other
+  directly. Waiting for a site does not count against the fetch time limit.
+
+## "Not modified" responses (ETag / Last-Modified)
+
+Many websites label each version of a page (`ETag`, `Last-Modified`). ChangeJo keeps
+those labels after a successful check and sends them with the next one; if nothing
+changed, the website answers **304 Not Modified** without sending the page again. The
+check is then **unchanged**, marked "Not modified (HTTP 304)" in the history.
+
+- The labels are sent only to the exact URL that gave them (never to another site after
+  a redirect), only when the last saved text was made with today's settings and rules,
+  and only in their standard forms. Changing the URL or what is watched forgets them.
+- Websites that ignore them simply send the page as usual. Comparison is still by text:
+  a new label with the same text is **unchanged**, never a change.
 
 ## Database
 

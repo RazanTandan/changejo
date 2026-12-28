@@ -20,19 +20,35 @@ caller-supplied headers are ever sent.
 
 HTML pages and JSON documents (V2) go through this same code; ``accept``
 only changes the Accept header and which content types are allowed.
+
+Reliability (V2):
+- Conditional requests: ``validators`` (ETag / Last-Modified from an earlier
+  response) are sent only to the exact URL that sent them, never to another
+  URL after a redirect. A 304 then becomes a result marked ``not_modified``;
+  without validators sent, a 304 is still an ``http_error``. Validators from
+  responses are stored only when well-formed.
+- ``Retry-After`` on 429/503 (seconds or an HTTP date) is reported as
+  ``FetchError.retry_after_seconds``, clamped to ``MAX_RETRY_AFTER_SECONDS``,
+  so a server can never push work back indefinitely.
+- Per-host pacing (``host_pacing.py``): one request per host at a time, with a
+  pause between fetches. Waiting for a turn does not use up the time limit.
 """
 
 import asyncio
 import functools
 import ipaddress
 import logging
+import math
 import re
 import socket
 import ssl
 import time
 import zlib
-from collections.abc import Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from typing import Literal
 from urllib.parse import urljoin, urlsplit, urlunsplit
 
@@ -42,6 +58,7 @@ from aiohttp.abc import AbstractResolver, ResolveResult
 
 from app.core.config import Settings
 from app.services.address_policy import AddressPolicy, BlockedDestinationError
+from app.services.host_pacing import HostPacer
 from app.services.url_policy import InvalidUrlError, ParsedUrl, normalize_url
 
 logger = logging.getLogger(__name__)
@@ -62,17 +79,45 @@ ACCEPT_HEADERS = {
 type Accept = Literal["html", "json"]
 _READ_CHUNK_BYTES = 64 * 1024
 
+# Retry-After is read on these statuses only, and never trusted beyond an hour.
+RETRY_AFTER_STATUSES = frozenset({429, 503})
+MAX_RETRY_AFTER_SECONDS = 3600
+_RETRY_AFTER_SECONDS = re.compile(r"[0-9]{1,10}")
+# Validators are stored and sent back only in their standard forms (RFC 9110):
+# an ETag is a quoted string of visible ASCII, optionally weak (W/"...").
+_ETAG = re.compile(r'(?:W/)?"[\x21\x23-\x7e]*"')
+_MAX_ETAG_LENGTH = 200
+_MAX_DATE_LENGTH = 64
+
 type Resolve = Callable[[str, int], Awaitable[list[str]]]
 
 
 class FetchError(Exception):
     """A fetch failed. ``code`` is stable for programs; ``message`` is safe to show users."""
 
-    def __init__(self, code: str, message: str, *, http_status: int | None = None) -> None:
+    def __init__(
+        self,
+        code: str,
+        message: str,
+        *,
+        http_status: int | None = None,
+        retry_after_seconds: int | None = None,
+    ) -> None:
         super().__init__(message)
         self.code = code
         self.message = message
         self.http_status = http_status
+        # The delay the server asked for (Retry-After on 429/503), already clamped.
+        self.retry_after_seconds = retry_after_seconds
+
+
+@dataclass(frozen=True)
+class Validators:
+    """ETag / Last-Modified that ``url`` sent with an earlier response."""
+
+    url: str  # they are sent to this exact URL only
+    etag: str | None = None
+    last_modified: str | None = None
 
 
 @dataclass(frozen=True)
@@ -105,6 +150,23 @@ class FetchResult:
     response_bytes: int  # bytes received on the wire
     redirect_count: int
     duration_ms: int
+    # 304 to a conditional request: nothing changed, and ``body`` is empty.
+    not_modified: bool = False
+    # Validators the response sent (well-formed ones only), for the next fetch.
+    etag: str | None = None
+    last_modified: str | None = None
+
+
+@dataclass(frozen=True)
+class _Response:
+    status: int
+    content_type: str | None
+    charset: str | None
+    body: bytes
+    wire_bytes: int
+    etag: str | None
+    last_modified: str | None
+    not_modified: bool = False
 
 
 async def system_resolve(host: str, port: int) -> list[str]:
@@ -191,12 +253,14 @@ class SafeFetcher:
         max_concurrency: int = 4,
         resolve: Resolve = system_resolve,
         ssl_context: ssl.SSLContext | None = None,
+        host_spacing_seconds: float = 2.0,
     ) -> None:
         self._limits = limits
         self._policy = policy
         self._resolve = resolve
         self._ssl_context = ssl_context or default_ssl_context()
         self._semaphore = asyncio.Semaphore(max_concurrency)
+        self._pacer = HostPacer(host_spacing_seconds)
 
     @classmethod
     def from_settings(cls, settings: Settings) -> SafeFetcher:
@@ -204,19 +268,23 @@ class SafeFetcher:
             FetchLimits.from_settings(settings),
             AddressPolicy(allowed_ports=frozenset(settings.fetch_allowed_ports)),
             max_concurrency=settings.max_concurrent_checks,
+            host_spacing_seconds=settings.fetch_host_spacing_seconds,
         )
 
-    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
+    async def fetch(
+        self, url: str, *, accept: Accept = "html", validators: Validators | None = None
+    ) -> FetchResult:
         """Fetch ``url`` safely. Raises ``FetchError`` on any failure.
 
         ``accept`` chooses the content types allowed (and the Accept header):
-        HTML pages, or JSON documents.
+        HTML pages, or JSON documents. ``validators`` make the request
+        conditional where their URL is requested (see the module docstring).
         """
         async with self._semaphore:  # global concurrency limit
             started = time.monotonic()
+            budget = _TimeBudget(self._limits.total_timeout_seconds)
             try:
-                async with asyncio.timeout(self._limits.total_timeout_seconds):
-                    result = await self._fetch_chain(url, started, accept)
+                result = await self._fetch_chain(url, started, accept, validators, budget)
             except FetchError as exc:
                 logger.info("Fetch failed (%s) for %s", exc.code, redact_url(url))
                 raise
@@ -232,9 +300,10 @@ class SafeFetcher:
                     "internal_error", "An unexpected error occurred while fetching the page"
                 ) from exc
             logger.info(
-                "Fetched %s -> HTTP %s, %d bytes, %d redirect(s)",
+                "Fetched %s -> HTTP %s%s, %d bytes, %d redirect(s)",
                 redact_url(url),
                 result.status_code,
+                " (not modified)" if result.not_modified else "",
                 len(result.body),
                 result.redirect_count,
             )
@@ -242,13 +311,25 @@ class SafeFetcher:
 
     # --- one hop at a time -------------------------------------------------
 
-    async def _fetch_chain(self, url: str, started: float, accept: Accept) -> FetchResult:
+    async def _fetch_chain(
+        self,
+        url: str,
+        started: float,
+        accept: Accept,
+        validators: Validators | None,
+        budget: _TimeBudget,
+    ) -> FetchResult:
         current = self._validate_url(url, is_redirect=False)
         requested_url = current.url
         redirects = 0
+        this_fetch = object()  # tells the pacer which requests belong together
         while True:
-            addresses = await self._resolve_and_check(current)
-            outcome = await self._request(current, addresses, accept)
+            async with budget.spend():
+                addresses = await self._resolve_and_check(current)
+            # Never to another URL: validators belong to the URL that sent them.
+            conditional = validators if validators and validators.url == current.url else None
+            async with self._pacer.turn(current.host, this_fetch), budget.spend():
+                outcome = await self._request(current, addresses, accept, conditional)
             if isinstance(outcome, str):  # a redirect Location
                 if redirects >= self._limits.max_redirects:
                     raise FetchError(
@@ -264,17 +345,19 @@ class SafeFetcher:
                     ) from exc
                 current = self._validate_url(next_url, is_redirect=True)
                 continue
-            status, content_type, charset, body, wire_bytes = outcome
             return FetchResult(
                 requested_url=requested_url,
                 final_url=current.url,
-                status_code=status,
-                content_type=content_type,
-                charset=charset,
-                body=body,
-                response_bytes=wire_bytes,
+                status_code=outcome.status,
+                content_type=outcome.content_type,
+                charset=outcome.charset,
+                body=outcome.body,
+                response_bytes=outcome.wire_bytes,
                 redirect_count=redirects,
                 duration_ms=int((time.monotonic() - started) * 1000),
+                not_modified=outcome.not_modified,
+                etag=outcome.etag,
+                last_modified=outcome.last_modified,
             )
 
     def _validate_url(self, url: str, *, is_redirect: bool) -> ParsedUrl:
@@ -318,8 +401,12 @@ class SafeFetcher:
         return addresses
 
     async def _request(
-        self, target: ParsedUrl, addresses: list[str], accept: Accept
-    ) -> str | tuple[int, str | None, str | None, bytes, int]:
+        self,
+        target: ParsedUrl,
+        addresses: list[str],
+        accept: Accept,
+        conditional: Validators | None,
+    ) -> str | _Response:
         connector = aiohttp.TCPConnector(
             resolver=_PinnedResolver(target.host, addresses),
             use_dns_cache=False,
@@ -337,6 +424,15 @@ class SafeFetcher:
             "Accept": ACCEPT_HEADERS[accept],
             "Accept-Encoding": "gzip, deflate",
         }
+        sent_validators = False
+        if conditional is not None:
+            # Checked again before sending: only standard forms ever go out.
+            if etag := _valid_etag(conditional.etag):
+                headers["If-None-Match"] = etag
+                sent_validators = True
+            if date := _valid_date(conditional.last_modified):
+                headers["If-Modified-Since"] = date
+                sent_validators = True
         try:
             async with (
                 aiohttp.ClientSession(
@@ -356,7 +452,7 @@ class SafeFetcher:
                             "invalid_redirect", "The website sent a redirect without a target"
                         )
                     return location
-                return await self._read_response(response, accept)
+                return await self._read_response(response, accept, sent_validators)
         except FetchError:
             raise
         except aiohttp.ClientConnectorCertificateError as exc:
@@ -379,12 +475,24 @@ class SafeFetcher:
             ) from exc
 
     async def _read_response(
-        self, response: aiohttp.ClientResponse, accept: Accept
-    ) -> tuple[int, str | None, str | None, bytes, int]:
+        self, response: aiohttp.ClientResponse, accept: Accept, sent_validators: bool
+    ) -> _Response:
         status = response.status
+        etag = _valid_etag(response.headers.get("ETag"))
+        last_modified = _valid_date(response.headers.get("Last-Modified"))
+        if status == 304 and sent_validators:
+            return _Response(304, None, None, b"", 0, etag, last_modified, not_modified=True)
         if not 200 <= status < 300:
+            retry_after = None
+            if status in RETRY_AFTER_STATUSES:
+                retry_after = parse_retry_after(
+                    response.headers.get("Retry-After"), now=datetime.now(UTC)
+                )
             raise FetchError(
-                "http_error", f"The website returned HTTP {status}", http_status=status
+                "http_error",
+                f"The website returned HTTP {status}",
+                http_status=status,
+                retry_after_seconds=retry_after,
             )
 
         raw_type = response.headers.get("Content-Type")
@@ -410,7 +518,72 @@ class SafeFetcher:
                 raise _too_large(limit, status)
             decoder.feed(chunk)
         body = decoder.finish()
-        return status, content_type, response.charset, body, wire_bytes
+        return _Response(
+            status, content_type, response.charset, body, wire_bytes, etag, last_modified
+        )
+
+
+class _TimeBudget:
+    """The total time limit of one fetch. Only work uses it up (DNS lookups and
+    requests); waiting for a host's turn (pacing) does not."""
+
+    def __init__(self, seconds: float) -> None:
+        self._left = seconds
+
+    @asynccontextmanager
+    async def spend(self) -> AsyncIterator[None]:
+        if self._left <= 0:
+            raise TimeoutError
+        began = time.monotonic()
+        try:
+            async with asyncio.timeout(self._left):
+                yield
+        finally:
+            self._left -= time.monotonic() - began
+
+
+def parse_retry_after(value: str | None, *, now: datetime) -> int | None:
+    """Seconds to wait from a Retry-After header (delta-seconds or HTTP date),
+    clamped to 0..MAX_RETRY_AFTER_SECONDS. None if missing or not understood."""
+    if value is None:
+        return None
+    value = value.strip()
+    if _RETRY_AFTER_SECONDS.fullmatch(value):
+        return min(int(value), MAX_RETRY_AFTER_SECONDS)
+    if len(value) > _MAX_DATE_LENGTH or not value.isascii():
+        return None
+    try:
+        when = parsedate_to_datetime(value)
+    except TypeError, ValueError, IndexError, OverflowError:
+        return None
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=UTC)  # HTTP dates are always GMT
+    seconds = math.ceil((when - now).total_seconds())
+    return min(max(seconds, 0), MAX_RETRY_AFTER_SECONDS)
+
+
+def _valid_etag(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if len(value) <= _MAX_ETAG_LENGTH and _ETAG.fullmatch(value):
+        return value
+    return None
+
+
+def _valid_date(value: str | None) -> str | None:
+    if value is None:
+        return None
+    value = value.strip()
+    if not value or len(value) > _MAX_DATE_LENGTH or not value.isascii():
+        return None
+    if not value.isprintable():
+        return None
+    try:
+        parsedate_to_datetime(value)
+    except TypeError, ValueError, IndexError, OverflowError:
+        return None
+    return value
 
 
 def _accepted(content_type: str, accept: Accept) -> bool:

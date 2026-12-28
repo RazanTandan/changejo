@@ -33,6 +33,17 @@ JSON_EXTRACTOR_VERSION = "json-1"
 JSONPATH_EXTRACTOR_VERSION = "jsonpath-1"
 DEFAULT_MAX_MATCHES = 1000
 
+# What each mode's extraction currently produces (used to decide whether a
+# 304 "not modified" may stand for the last saved text: only if that text was
+# made by today's rules).
+EXTRACTOR_VERSIONS: dict[ExtractionMode, str] = {
+    ExtractionMode.HTML_FULL_PAGE: EXTRACTOR_VERSION,
+    ExtractionMode.HTML_CSS_SELECTOR: CSS_EXTRACTOR_VERSION,
+    ExtractionMode.HTML_XPATH: XPATH_EXTRACTOR_VERSION,
+    ExtractionMode.JSON_FULL: JSON_EXTRACTOR_VERSION,
+    ExtractionMode.JSON_PATH: JSONPATH_EXTRACTOR_VERSION,
+}
+
 
 @dataclass(frozen=True)
 class PageContent:

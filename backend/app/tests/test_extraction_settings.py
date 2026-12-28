@@ -440,7 +440,13 @@ async def test_v1_database_upgrades_without_losing_anything(
             assert [o["match_count"] for o in observations] == [None, None]
             change = await get_json(client, "/api/changes/1")
             assert change["previous_observation_id"] == 1
-            assert (await get_json(client, "/api/monitors/1/checks"))["total"] == 2
+            runs = await get_json(client, "/api/monitors/1/checks")
+            assert runs["total"] == 2
+            # V2-4 reliability columns: V1 rows read as V1 behaved.
+            assert monitor["retry_attempt"] == 0
+            assert [(r["attempt"], r["not_modified"], r["retry_at"]) for r in runs["items"]] == [
+                (1, False, None)
+            ] * 2
 
             # The page hasn't changed since V1's last check: still "unchanged",
             # not a new baseline (V1 history stays comparable).

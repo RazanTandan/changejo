@@ -6,14 +6,16 @@ concurrent check cannot interleave with it (see ``app/db/session.py``).
 Scheduling policy (``next_check_at`` is the persisted source of truth):
 
 - Create: status ``pending``; first check due immediately.
-- Pause: no new checks; ``next_check_at`` cleared.
+- Pause: no new checks; ``next_check_at`` cleared, and so is a pending retry.
 - Resume: a check is due immediately.
 - Interval edit (active monitor): next check = last attempt + new interval,
-  but never in the past. If there was no attempt yet, it stays due now.
+  but never in the past (a pending retry is dropped). If there was no attempt
+  yet, it stays due now.
 - URL edit or extraction settings edit (what is compared changes):
   ``url_revision`` is incremented, so the next successful check becomes a new
   baseline and is never compared with the old text. Old history is kept.
-  Status resets to ``pending`` and a check is due now.
+  Status resets to ``pending`` and a check is due now. Retry state and the
+  stored ETag / Last-Modified are cleared: they belonged to the old settings.
 
 Extraction settings (``services/extraction_config.py``): the mode defaults to
 the whole page. Changing the mode to one that needs an expression requires the
@@ -149,6 +151,7 @@ async def update_monitor(
             monitor.next_check_at = max(
                 now, monitor.last_attempt_at + timedelta(seconds=check_interval_seconds)
             )
+            monitor.retry_attempt = 0
 
     monitor.updated_at = now
     await session.commit()
@@ -176,6 +179,8 @@ def _start_new_baseline(monitor: Monitor, now: datetime) -> None:
     monitor.last_status = MonitorStatus.PENDING
     monitor.last_error = None
     monitor.last_success_at = None
+    monitor.retry_attempt = 0
+    monitor.http_etag = monitor.http_last_modified = monitor.http_validators_url = None
     if monitor.is_active:
         monitor.next_check_at = now  # new baseline: check right away
 
@@ -188,6 +193,7 @@ async def pause_monitor(
     if monitor.is_active:
         monitor.is_active = False
         monitor.next_check_at = None
+        monitor.retry_attempt = 0
         monitor.updated_at = now or utcnow()
         await session.commit()
     return monitor

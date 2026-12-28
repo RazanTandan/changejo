@@ -6,6 +6,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ErrorState, Loading, Pagination, RunStatusBadge } from "@/components/ui";
 import { describeWatch } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
+import { FAILURE_LABELS, retryLabel, retryOutcome } from "@/lib/reliability";
 import { useApi } from "@/lib/useApi";
 import type { ChangeSummary, CheckRun, Monitor, ObservationSummary, Page } from "@/types/api";
 
@@ -142,6 +143,9 @@ function ChecksList({ monitorId, version }: { monitorId: number; version: number
                 <td data-label="Started">{formatDateTime(run.started_at)}</td>
                 <td data-label="Result">
                   <RunStatusBadge status={run.status} />
+                  {retryLabel(run.attempt) && (
+                    <span className="muted small"> {retryLabel(run.attempt)}</span>
+                  )}
                 </td>
                 <td data-label="Duration">
                   {run.duration_ms === null ? "—" : `${formatCount(run.duration_ms)} ms`}
@@ -149,12 +153,25 @@ function ChecksList({ monitorId, version }: { monitorId: number; version: number
                 <td data-label="Details" className="break">
                   {run.status === "failed" ? (
                     <span>
+                      {run.failure_category && (
+                        <strong>{FAILURE_LABELS[run.failure_category]}: </strong>
+                      )}
                       {run.error_message}
                       {run.error_code && <span className="muted"> ({run.error_code})</span>}
+                      {retryOutcome(run, formatDateTime) && (
+                        <span className="muted small retry-note">
+                          {retryOutcome(run, formatDateTime)}
+                        </span>
+                      )}
                     </span>
                   ) : run.observation_id ? (
                     <Link href={`/observations/${run.observation_id}`}>
-                      {run.http_status_code ? `HTTP ${run.http_status_code} · ` : ""}View text
+                      {run.not_modified
+                        ? "Not modified (HTTP 304) · "
+                        : run.http_status_code
+                          ? `HTTP ${run.http_status_code} · `
+                          : ""}
+                      View text
                     </Link>
                   ) : (
                     "—"

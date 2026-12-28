@@ -6,9 +6,10 @@ them as plain text, never as HTML.
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, computed_field
 
 from app.db.models import CheckRunStatus, ExtractionMode
+from app.services.retry_policy import FailureCategory, failure_category, is_temporary
 
 
 class Page[T](BaseModel):
@@ -34,6 +35,28 @@ class CheckRunOut(BaseModel):
     error_code: str | None
     error_message: str | None
     observation_id: int | None
+    # V2 reliability: attempt 1 is the scheduled check, 2 and 3 its retries;
+    # ``not_modified``: the website answered 304 (nothing changed, nothing
+    # downloaded); ``retry_after_seconds``: the delay the website asked for;
+    # ``retry_at``: when this failed attempt is retried (null: not retried).
+    attempt: int
+    not_modified: bool
+    retry_after_seconds: int | None
+    retry_at: datetime | None
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def failure_category(self) -> FailureCategory | None:
+        """The kind of failure, for display (null when the check succeeded)."""
+        return failure_category(self.error_code, self.http_status_code)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def temporary_failure(self) -> bool | None:
+        """Whether the failure is the kind that is retried (null: no failure)."""
+        if self.error_code is None:
+            return None
+        return is_temporary(self.error_code, self.http_status_code)
 
 
 class ObservationSummary(BaseModel):

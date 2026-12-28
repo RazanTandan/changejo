@@ -219,3 +219,80 @@ describe("MonitorDetail: what is watched", () => {
     });
   });
 });
+
+describe("MonitorDetail: retries and conditional requests", () => {
+  const run = (overrides: Record<string, unknown>) => ({
+    id: 1,
+    monitor_id: 1,
+    started_at: "2026-12-10T12:00:00Z",
+    finished_at: "2026-12-10T12:00:01Z",
+    status: "failed",
+    http_status_code: null,
+    duration_ms: 1000,
+    error_code: null,
+    error_message: null,
+    observation_id: null,
+    attempt: 1,
+    not_modified: false,
+    retry_after_seconds: null,
+    retry_at: null,
+    failure_category: null,
+    temporary_failure: null,
+    ...overrides,
+  });
+
+  it("shows a pending retry instead of the next check", async () => {
+    routes({
+      "GET /monitors/1": () =>
+        json(monitor({ last_status: "failed", last_error: "Timed out", retry_attempt: 1 })),
+    });
+    render(<MonitorDetail id="1" />);
+    expect(await screen.findByText("Next retry")).toBeTruthy();
+    expect(await screen.findByText(/retry 1 of 2 after a temporary failure/)).toBeTruthy();
+    expect(screen.queryByText("Next check")).toBeNull();
+  });
+
+  it("explains each attempt in the check history", async () => {
+    routes({
+      "GET /monitors/1/checks": () =>
+        json(
+          page([
+            run({
+              id: 3,
+              attempt: 2,
+              error_code: "http_error",
+              error_message: "The website returned HTTP 429",
+              http_status_code: 429,
+              failure_category: "rate_limited",
+              temporary_failure: true,
+              retry_after_seconds: 600,
+              retry_at: "2026-12-10T12:10:00Z",
+            }),
+            run({
+              id: 2,
+              error_code: "http_error",
+              error_message: "The website returned HTTP 404",
+              http_status_code: 404,
+              failure_category: "client_error",
+              temporary_failure: false,
+            }),
+            run({
+              id: 1,
+              status: "unchanged",
+              http_status_code: 304,
+              not_modified: true,
+              observation_id: 5,
+            }),
+          ]),
+        ),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Check history" }));
+    expect(await screen.findByText("Retry 1")).toBeTruthy();
+    expect(screen.getByText(/Too many requests/)).toBeTruthy();
+    expect(screen.getByText(/the website asked to wait 600 s/)).toBeTruthy();
+    expect(screen.getByText(/Page not available/)).toBeTruthy();
+    expect(screen.getByText(/Not retried: this kind of problem/)).toBeTruthy();
+    expect(screen.getByRole("link", { name: /Not modified \(HTTP 304\)/ })).toBeTruthy();
+  });
+});

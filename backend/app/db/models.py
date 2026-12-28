@@ -36,6 +36,7 @@ NAME_MAX_LENGTH = 200
 URL_MAX_LENGTH = 8192  # hard ceiling; the configured APP_MAX_URL_LENGTH is lower
 ERROR_MESSAGE_MAX_LENGTH = 500
 EXPRESSION_MAX_LENGTH = 1000  # CSS selector, XPath, or JSONPath
+VALIDATOR_MAX_LENGTH = 200  # ETag or Last-Modified (the fetcher keeps only valid, short ones)
 
 
 class MonitorStatus(enum.StrEnum):
@@ -94,6 +95,7 @@ class Monitor(Base):
         CheckConstraint("check_interval_seconds > 0", name="interval_positive"),
         CheckConstraint(_in_values("last_status", MonitorStatus), name="last_status_valid"),
         CheckConstraint("url_revision >= 1", name="url_revision_positive"),
+        CheckConstraint("retry_attempt >= 0", name="retry_attempt_not_negative"),
         *_extraction_constraints(),
         # Scheduler query: active monitors whose next check is due.
         Index("ix_monitors_due", "is_active", "next_check_at"),
@@ -126,6 +128,14 @@ class Monitor(Base):
     last_success_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
     last_status: Mapped[MonitorStatus] = mapped_column(String(20), default=MonitorStatus.PENDING)
     last_error: Mapped[str | None] = mapped_column(String(ERROR_MESSAGE_MAX_LENGTH))
+    # Retries (V2) of the current scheduled check after temporary failures:
+    # 0 = none. ``next_check_at`` then holds the retry time (see checks.py).
+    retry_attempt: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    # Conditional requests (V2): validators the last successful response sent,
+    # and the exact URL that sent them (they are only ever sent back there).
+    http_etag: Mapped[str | None] = mapped_column(String(VALIDATOR_MAX_LENGTH))
+    http_last_modified: Mapped[str | None] = mapped_column(String(VALIDATOR_MAX_LENGTH))
+    http_validators_url: Mapped[str | None] = mapped_column(String(URL_MAX_LENGTH))
 
     check_runs: Mapped[list[CheckRun]] = relationship(
         back_populates="monitor", cascade="all, delete-orphan", passive_deletes=True
@@ -182,6 +192,7 @@ class CheckRun(Base):
     __tablename__ = "check_runs"
     __table_args__ = (
         CheckConstraint(_in_values("status", CheckRunStatus), name="status_valid"),
+        CheckConstraint("attempt >= 1", name="attempt_positive"),
         Index("ix_check_runs_history", "monitor_id", "started_at"),
     )
 
@@ -197,6 +208,14 @@ class CheckRun(Base):
     observation_id: Mapped[int | None] = mapped_column(
         ForeignKey("observations.id", ondelete="SET NULL")
     )
+    # V2 reliability. ``attempt``: 1 for a scheduled check, 2 and 3 for its
+    # retries. ``not_modified``: the website answered 304 to a conditional
+    # request. ``retry_after_seconds``: the delay the website asked for (429/503).
+    # ``retry_at``: when this failed attempt is retried (NULL: not retried).
+    attempt: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
+    not_modified: Mapped[bool] = mapped_column(Boolean, default=False, server_default=false())
+    retry_after_seconds: Mapped[int | None] = mapped_column(Integer)
+    retry_at: Mapped[datetime | None] = mapped_column(UTCDateTime)
 
     monitor: Mapped[Monitor] = relationship(back_populates="check_runs")
     observation: Mapped[Observation | None] = relationship()

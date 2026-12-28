@@ -19,6 +19,7 @@ from app.services.safe_fetcher import (
     FetchLimits,
     FetchResult,
     SafeFetcher,
+    Validators,
 )
 from app.tests.conftest import make_settings
 
@@ -32,7 +33,10 @@ class StubFetcher(SafeFetcher):
         self.error: FetchError | None = None
         self.calls: list[str] = []
 
-    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
+    async def fetch(
+        self, url: str, *, accept: Accept = "html", validators: Validators | None = None
+    ) -> FetchResult:
+        assert validators is None  # a preview is never a conditional request
         self.calls.append(url)
         if self.error:
             raise self.error

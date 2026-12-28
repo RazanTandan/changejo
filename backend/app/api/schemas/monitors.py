@@ -143,6 +143,9 @@ class MonitorOut(BaseModel):
     last_success_at: datetime | None
     last_status: MonitorStatus
     last_error: str | None
+    # Retries done for the current scheduled check (V2); 0 = none pending.
+    # While it is above 0, ``next_check_at`` is the next retry.
+    retry_attempt: int
 
 
 class MonitorList(BaseModel):

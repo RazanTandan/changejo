@@ -65,6 +65,9 @@ class Settings(BaseSettings):
     fetch_total_timeout_seconds: float = Field(default=30.0, gt=0, le=120)
     fetch_max_redirects: int = Field(default=5, ge=0, le=10)
     fetch_max_response_bytes: int = Field(default=5 * 1024 * 1024, ge=1024, le=50 * 1024 * 1024)
+    # Pause between requests to the same website (V2), so ChangeJo is never a
+    # burden to a site, even when many monitors (or retries) point at it.
+    fetch_host_spacing_seconds: float = Field(default=2.0, ge=0, le=60)
     max_extracted_text_chars: int = Field(default=500_000, ge=1_000, le=5_000_000)
     max_url_length: int = Field(default=2048, ge=64, le=8192)
     # Ports the fetcher may connect to. Keeps the app from being used to probe

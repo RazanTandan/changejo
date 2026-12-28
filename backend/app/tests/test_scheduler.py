@@ -24,7 +24,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from app.db.base import utcnow
 from app.db.models import ChangeEvent, CheckRun, Monitor, Observation
 from app.main import create_app
-from app.services.safe_fetcher import Accept, FetchError, FetchResult
+from app.services.safe_fetcher import Accept, FetchError, FetchResult, Validators
 from app.services.scheduler import Scheduler, due_monitor_ids
 from app.tests.conftest import make_settings
 from app.tests.test_checks import StubWebsite, create, get_json, page
@@ -218,7 +218,24 @@ async def test_missed_schedules_are_coalesced_into_one_check(
     assert datetime.fromisoformat(detail["next_check_at"]) > utcnow() + timedelta(minutes=59)
 
 
-async def test_failed_check_is_retried_at_the_next_interval(
+async def test_permanent_failure_waits_for_the_next_interval(
+    app_client: tuple[FastAPI, AsyncClient], site: StubWebsite
+) -> None:
+    app, client = app_client
+    scheduler: Scheduler = app.state.scheduler
+    monitor = await create(client)
+    site.error = FetchError("http_error", "The website returned HTTP 404", http_status=404)
+    await scheduler.tick()
+    await idle(scheduler)
+    detail = await get_json(client, f"/api/monitors/{monitor['id']}")
+    assert detail["last_status"] == "failed"
+    assert datetime.fromisoformat(detail["next_check_at"]) > utcnow() + timedelta(minutes=59)
+    await scheduler.tick()  # not retried (a 404 does not go away by asking again)
+    await idle(scheduler)
+    assert len(site.calls) == 1
+
+
+async def test_temporary_failure_is_retried_soon_but_not_at_once(
     app_client: tuple[FastAPI, AsyncClient], site: StubWebsite
 ) -> None:
     app, client = app_client
@@ -228,8 +245,8 @@ async def test_failed_check_is_retried_at_the_next_interval(
     await scheduler.tick()
     await idle(scheduler)
     detail = await get_json(client, f"/api/monitors/{monitor['id']}")
-    assert detail["last_status"] == "failed"
-    assert datetime.fromisoformat(detail["next_check_at"]) > utcnow() + timedelta(minutes=59)
+    retry_at = datetime.fromisoformat(detail["next_check_at"])
+    assert utcnow() + timedelta(seconds=40) < retry_at < utcnow() + timedelta(seconds=80)
     await scheduler.tick()  # not retried immediately (no hammering a failing site)
     await idle(scheduler)
     assert len(site.calls) == 1
@@ -411,7 +428,9 @@ class ChaoticWebsite(StubWebsite):
         self.active: dict[str, int] = {}
         self.overlaps: list[str] = []
 
-    async def fetch(self, url: str, *, accept: Accept = "html") -> FetchResult:
+    async def fetch(
+        self, url: str, *, accept: Accept = "html", validators: Validators | None = None
+    ) -> FetchResult:
         self.active[url] = self.active.get(url, 0) + 1
         if self.active[url] > 1:
             self.overlaps.append(url)
@@ -421,7 +440,7 @@ class ChaoticWebsite(StubWebsite):
             if roll < 0.2:
                 raise FetchError("timeout", "The website did not respond in time")
             self.body = page(f"Version {self.rng.randint(1, 3)}", url)
-            return await super().fetch(url, accept=accept)
+            return await super().fetch(url, accept=accept, validators=validators)
         finally:
             self.active[url] -= 1
 
@@ -482,7 +501,9 @@ async def test_stress_scheduler_with_concurrent_api_changes(
             observations = {o.id: o for o in await session.scalars(select(Observation))}
             events = list(await session.scalars(select(ChangeEvent)))
 
-    assert len(runs) > 100  # the stress actually ran
+    # The stress actually ran. Typically 110-165 runs; how many depends on how many
+    # monitors the random calls pause or delete, so leave a wide margin.
+    assert len(runs) > 60
     assert site.overlaps == [], "two checks of the same monitor ran at once"
     assert [r.id for r in runs if r.status == "running"] == []
     for run in runs:

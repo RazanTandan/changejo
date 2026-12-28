@@ -250,12 +250,19 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
         </dd>
         <dt>Last success</dt>
         <dd>{monitor.last_success_at ? formatDateTime(monitor.last_success_at) : "Never"}</dd>
-        <dt>Next check</dt>
+        <dt>{monitor.is_active && monitor.retry_attempt > 0 ? "Next retry" : "Next check"}</dt>
         <dd>
           {monitor.is_active ? (
             <>
               {formatDateTime(monitor.next_check_at)}
               <span className="muted"> ({formatRelative(monitor.next_check_at, now)})</span>
+              {monitor.retry_attempt > 0 && (
+                <span className="muted">
+                  {" "}
+                  · retry {monitor.retry_attempt}
+                  {config.data ? ` of ${config.data.max_retries}` : ""} after a temporary failure
+                </span>
+              )}
             </>
           ) : (
             "Paused"
@@ -491,11 +498,15 @@ export function describeRun(run: CheckRun): string {
     case "baseline":
       return "Check finished: baseline saved.";
     case "unchanged":
-      return "Check finished: no change.";
+      return run.not_modified
+        ? "Check finished: no change (the website answered “not modified”)."
+        : "Check finished: no change.";
     case "changed":
       return "Check finished: the page changed. See Changes below.";
     case "failed":
-      return `Check failed: ${run.error_message ?? "unknown error"}`;
+      return `Check failed: ${run.error_message ?? "unknown error"}${
+        run.retry_at ? ` It will be retried at ${formatDateTime(run.retry_at)}.` : ""
+      }`;
     default:
       return "Check started.";
   }
