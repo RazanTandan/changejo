@@ -169,6 +169,27 @@ async def test_database_refuses_settings_that_are_not_json(
         await db_session.execute(text(f"UPDATE comparison_configs SET {column} = 'not json'"))  # noqa: S608
 
 
+@pytest.mark.parametrize("value", ['{"a": 1}', "3", "not json"])
+async def test_database_refuses_ignored_counts_that_are_not_a_list(
+    db_session: AsyncSession, value: str
+) -> None:
+    monitor = _monitor()
+    db_session.add(monitor)
+    await db_session.flush()
+    config = _config(monitor.id)
+    db_session.add(config)
+    await db_session.flush()
+    observation = _observation(monitor.id, config.id)
+    observation.ignored_counts = [2, 0]  # one count per rule: accepted
+    db_session.add(observation)
+    db_session.add(_observation(monitor.id, config.id))  # NULL (no rules): accepted
+    await db_session.flush()
+    with pytest.raises(IntegrityError):
+        await db_session.execute(
+            text("UPDATE observations SET ignored_counts = :value"), {"value": value}
+        )
+
+
 async def test_a_settings_version_number_is_used_once_per_monitor(
     db_session: AsyncSession,
 ) -> None:

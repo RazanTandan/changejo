@@ -1,7 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import { olderVersionNote } from "@/components/HistoryTabs";
-import { describeWatch, isJson, needsExpression, watchSettings } from "@/lib/extraction";
+import {
+  describeRule,
+  describeWatch,
+  isJson,
+  needsExpression,
+  ruleKinds,
+  rulesFit,
+  sameRules,
+  watchSettings,
+} from "@/lib/extraction";
 import { monitor } from "@/test-utils/fakeApi";
 import type { Monitor, ObservationSummary } from "@/types/api";
 
@@ -70,5 +79,32 @@ describe("older versions", () => {
       ),
     ).toBe("different selection (CSS selector: #a)");
     expect(olderVersionNote(version({}), current)).toBe("before a settings change");
+  });
+});
+
+describe("ignore rule helpers", () => {
+  const css = { kind: "css", expression: ".a" } as const;
+  const jsonpath = { kind: "jsonpath", expression: "$.a" } as const;
+
+  it("offers the rule kinds that work with each mode", () => {
+    expect(ruleKinds("html_full_page")).toEqual(["css", "xpath"]);
+    expect(ruleKinds("html_xpath")).toEqual(["css", "xpath"]);
+    expect(ruleKinds("json_full")).toEqual(["jsonpath"]);
+    expect(ruleKinds("json_path")).toEqual(["jsonpath"]);
+  });
+
+  it("knows whether rules fit a mode", () => {
+    expect(rulesFit("html_css_selector", [css])).toBe(true);
+    expect(rulesFit("json_full", [css])).toBe(false);
+    expect(rulesFit("html_full_page", [jsonpath])).toBe(false);
+    expect(rulesFit("json_full", [])).toBe(true);
+  });
+
+  it("compares rule lists in order", () => {
+    expect(sameRules([css, jsonpath], [css, jsonpath])).toBe(true);
+    expect(sameRules([css, jsonpath], [jsonpath, css])).toBe(false);
+    expect(sameRules([css], [{ kind: "xpath", expression: ".a" }])).toBe(false);
+    expect(sameRules([css], [])).toBe(false);
+    expect(describeRule(css)).toBe("CSS selector: .a");
   });
 });

@@ -47,5 +47,6 @@ describe("reliability helpers", () => {
 
   it("has a label for every failure category", () => {
     for (const label of Object.values(FAILURE_LABELS)) expect(label.length).toBeGreaterThan(3);
+    expect(FAILURE_LABELS.all_ignored).toBe("Everything ignored by the rules");
   });
 });

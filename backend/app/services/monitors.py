@@ -11,7 +11,8 @@ Scheduling policy (``next_check_at`` is the persisted source of truth):
 - Interval edit (active monitor): next check = last attempt + new interval,
   but never in the past (a pending retry is dropped). If there was no attempt
   yet, it stays due now.
-- URL edit or extraction settings edit (what is compared changes):
+- URL edit, extraction settings edit or ignore rules edit (what is compared
+  changes):
   ``url_revision`` is incremented, so the next successful check becomes a new
   baseline and is never compared with the old text. Old history is kept.
   Status resets to ``pending`` and a check is due now. Retry state and the
@@ -22,10 +23,14 @@ the whole page. Changing the mode to one that needs an expression requires the
 expression in the same request; changing to the whole page clears it.
 
 Settings versions (V3, ``services/comparison_configs.py``): creating a monitor
-records version 1 of its comparison settings; each extraction settings edit
-records the next version.
+records version 1 of its comparison settings; each edit of the extraction
+settings or the ignore rules (``services/ignore_rules.py``) records the next
+version and starts a new baseline, like a URL edit. Rules are checked against
+the new extraction settings: switching between HTML and JSON with rules of the
+other kind is refused until the rules are replaced or removed.
 """
 
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 
 from sqlalchemy import func, select
@@ -35,7 +40,7 @@ from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import ExtractionMode, Monitor, MonitorStatus
 from app.db.session import begin_write
-from app.services.comparison_configs import add_config_version
+from app.services.comparison_configs import add_config_version, latest_config
 from app.services.errors import NotFoundError, ValidationFailedError
 from app.services.extraction_config import (
     ExtractionConfig,
@@ -43,6 +48,7 @@ from app.services.extraction_config import (
     needs_expression,
     validate_config,
 )
+from app.services.ignore_rules import IgnoreRule, rules_from_json, validate_rules
 from app.services.url_policy import InvalidUrlError, normalize_url
 
 
@@ -90,10 +96,12 @@ async def create_monitor(
     settings: Settings,
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE,
     extraction_expression: str | None = None,
+    ignore_rules: Sequence[IgnoreRule] = (),
     now: datetime | None = None,
 ) -> Monitor:
     now = now or utcnow()
     config = validate_config(extraction_mode, extraction_expression)
+    rules = validate_rules(config.mode, ignore_rules)
     monitor = Monitor(
         name=name,
         url=_validate_url(url, settings),
@@ -109,7 +117,7 @@ async def create_monitor(
     )
     session.add(monitor)
     await session.flush()  # assigns monitor.id
-    await add_config_version(session, monitor, now)
+    await add_config_version(session, monitor, now, rules)
     await session.commit()
     return monitor
 
@@ -123,6 +131,7 @@ async def update_monitor(
     check_interval_seconds: int | None = None,
     extraction_mode: ExtractionMode | None = None,
     extraction_expression: str | None = None,
+    ignore_rules: Sequence[IgnoreRule] | None = None,
     settings: Settings,
     now: datetime | None = None,
 ) -> Monitor:
@@ -136,6 +145,9 @@ async def update_monitor(
         _validate_interval(check_interval_seconds, settings)
     current = ExtractionConfig(monitor.extraction_mode, monitor.extraction_expression)
     config = _new_extraction_config(current, extraction_mode, extraction_expression)
+    latest = await latest_config(session, monitor.id)
+    current_rules = rules_from_json(latest.ignore_rules) if latest is not None else ()
+    rules = validate_rules(config.mode, current_rules if ignore_rules is None else ignore_rules)
 
     if name is not None:
         monitor.name = name
@@ -144,11 +156,13 @@ async def update_monitor(
     if new_url is not None and url_changed:
         monitor.url = new_url
     config_changed = config != current
+    rules_changed = rules != current_rules
     if config_changed:
         monitor.extraction_mode = config.mode
         monitor.extraction_expression = config.expression
-        await add_config_version(session, monitor, now)
-    new_baseline = url_changed or config_changed
+    if config_changed or rules_changed:
+        await add_config_version(session, monitor, now, rules)
+    new_baseline = url_changed or config_changed or rules_changed
     if new_baseline:
         _start_new_baseline(monitor, now)
 

@@ -87,6 +87,7 @@ def record_and_extract(
     config: ExtractionConfig,
     max_chars: int,
     max_matches: int,
+    rules: object = (),
 ) -> None:
     # ``body`` carries a file name; the job writes when it ran.
     started = time.monotonic()

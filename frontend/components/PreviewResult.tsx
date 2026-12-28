@@ -4,7 +4,7 @@
 // would compare. Page text is untrusted: shown only as React text.
 
 import { Notice, TextBlock } from "@/components/ui";
-import { describeWatch, isJson, needsExpression } from "@/lib/extraction";
+import { describeRule, describeWatch, isJson, needsExpression } from "@/lib/extraction";
 import { formatCount } from "@/lib/format";
 import type { PreviewResponse } from "@/types/api";
 
@@ -47,6 +47,24 @@ export function PreviewResult({ result }: { result: PreviewResponse }) {
         )}
         <dt>Text</dt>
         <dd>{formatCount(result.text_length)} characters</dd>
+        {result.ignore_rules.length > 0 && (
+          <>
+            <dt>Ignore rules</dt>
+            <dd>
+              <ul className="plain-list">
+                {result.ignore_rules.map((rule) => (
+                  <li key={`${rule.kind}:${rule.expression}`} className="break">
+                    {describeRule(rule)}{" "}
+                    <span className="muted">
+                      — removes {formatCount(rule.match_count)} {json ? "value" : "element"}
+                      {rule.match_count === 1 ? "" : "s"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
       </dl>
       {result.warnings.map((warning) => (
         <Notice key={warning} tone="warning">
@@ -64,6 +82,21 @@ export function PreviewResult({ result }: { result: PreviewResponse }) {
           Showing the first {formatCount(result.text.length)} of {formatCount(result.text_length)}{" "}
           characters.
         </p>
+      )}
+      {result.comparison_text !== null && (
+        <>
+          <h3>Text that will be compared</h3>
+          <p className="muted small">
+            The text above without what the ignore rules remove (
+            {formatCount(result.comparison_text_length)} characters). Only this is compared, so
+            changes in the removed parts are never reported.
+          </p>
+          {result.comparison_text ? (
+            <TextBlock text={result.comparison_text} label="Compared text" />
+          ) : (
+            <p className="muted">(nothing left)</p>
+          )}
+        </>
       )}
     </div>
   );

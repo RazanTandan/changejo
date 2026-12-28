@@ -8,6 +8,7 @@ to the user, so it must never contain page content, paths, or tracebacks.
 INVALID_EXPRESSION = "invalid_expression"
 INVALID_JSON = "invalid_json"
 NO_MATCHES = "no_matches"
+ALL_CONTENT_IGNORED = "all_content_ignored"  # the ignore rules left nothing to compare
 TOO_MANY_MATCHES = "too_many_matches"
 EXTRACTION_TIMEOUT = "extraction_timeout"
 EXTRACTION_FAILED = "extraction_failed"

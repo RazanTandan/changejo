@@ -10,6 +10,7 @@ from fastapi import APIRouter, Path
 from app.api.deps import SessionDep
 from app.api.schemas.errors import ErrorResponse
 from app.api.schemas.history import ChangeDetail, ObservationOut, ObservationSummary
+from app.api.schemas.monitors import IgnoreRuleResult
 from app.db.models import Observation
 from app.services import history
 
@@ -46,10 +47,16 @@ def observation_summary(observation: Observation, text_length: int) -> Observati
 
 def observation_out(observation: Observation) -> ObservationOut:
     summary = observation_summary(observation, len(observation.extracted_text))
+    rules = observation.config.ignore_rules
+    counts = observation.ignored_counts or [0] * len(rules)
     return ObservationOut(
         **summary.model_dump(),
         extracted_text=observation.extracted_text,
         comparison_text=observation.comparison_text,
+        ignore_rules=[
+            IgnoreRuleResult(kind=rule["kind"], expression=rule["expression"], match_count=count)
+            for rule, count in zip(rules, counts, strict=True)
+        ],
     )
 
 

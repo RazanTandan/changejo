@@ -2,7 +2,7 @@
 
 import unicodedata
 from datetime import datetime
-from typing import Annotated, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import (
     AfterValidator,
@@ -20,6 +20,7 @@ from app.db.models import (
     ExtractionMode,
     MonitorStatus,
 )
+from app.services.ignore_rules import MAX_RULES, IgnoreRule
 
 
 def _has_control_characters(value: str) -> bool:
@@ -58,6 +59,36 @@ ExtractionExpression = Annotated[
 ]
 
 
+class IgnoreRuleIn(BaseModel):
+    """A part of the watched content to leave out of the comparison (V3):
+    ``css`` or ``xpath`` for HTML monitors, ``jsonpath`` for JSON monitors."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["css", "xpath", "jsonpath"]
+    expression: ExtractionExpression
+
+    def to_rule(self) -> IgnoreRule:
+        return IgnoreRule(self.kind, self.expression)
+
+
+IgnoreRules = Annotated[list[IgnoreRuleIn], Field(max_length=MAX_RULES)]
+
+
+def to_rules(rules: list[IgnoreRuleIn] | None) -> list[IgnoreRule] | None:
+    return None if rules is None else [rule.to_rule() for rule in rules]
+
+
+class IgnoreRuleOut(BaseModel):
+    kind: Literal["css", "xpath", "jsonpath"]
+    expression: str
+
+
+class IgnoreRuleResult(IgnoreRuleOut):
+    # Elements/values this rule removed inside the watched part.
+    match_count: int
+
+
 class MonitorCreate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -66,14 +97,16 @@ class MonitorCreate(BaseModel):
     check_interval_seconds: IntervalSeconds
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
     extraction_expression: ExtractionExpression | None = None
+    ignore_rules: IgnoreRules = []
 
 
 class MonitorUpdate(BaseModel):
     """Every field is optional; only the fields you send are changed.
 
-    Changing ``url`` or the extraction settings starts a new baseline: the
-    next successful check is not compared with the old text. Changing
-    ``extraction_mode`` to the whole page clears the expression.
+    Changing ``url``, the extraction settings or ``ignore_rules`` starts a
+    new baseline: the next successful check is not compared with the old
+    text. Changing ``extraction_mode`` to the whole page clears the
+    expression. ``ignore_rules`` replaces the whole list (``[]`` removes all).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -83,6 +116,7 @@ class MonitorUpdate(BaseModel):
     check_interval_seconds: IntervalSeconds | None = None
     extraction_mode: ExtractionMode | None = None
     extraction_expression: ExtractionExpression | None = None
+    ignore_rules: IgnoreRules | None = None
 
     @model_validator(mode="after")
     def _reject_explicit_null(self) -> Self:
@@ -99,6 +133,7 @@ class PreviewRequest(BaseModel):
     url: MonitorUrl
     extraction_mode: ExtractionMode = ExtractionMode.HTML_FULL_PAGE
     extraction_expression: ExtractionExpression | None = None
+    ignore_rules: IgnoreRules = []
 
 
 class PreviewResponse(BaseModel):
@@ -122,6 +157,12 @@ class PreviewResponse(BaseModel):
     # Elements/values the expression matched (0 is allowed here, with a
     # warning); None for the whole page.
     match_count: int | None
+    # V3: what each ignore rule removed, and what would be compared (capped
+    # like ``text``); null when it is the same as ``text`` (no rules, or
+    # nothing matched).
+    ignore_rules: list[IgnoreRuleResult]
+    comparison_text: str | None
+    comparison_text_length: int
     warnings: list[str]
 
 
@@ -146,6 +187,9 @@ class MonitorOut(BaseModel):
     # Retries done for the current scheduled check (V2); 0 = none pending.
     # While it is above 0, ``next_check_at`` is the next retry.
     retry_attempt: int
+    # V3: the current settings version and its ignore rules.
+    settings_version: int | None
+    ignore_rules: list[IgnoreRuleOut]
 
 
 class MonitorList(BaseModel):

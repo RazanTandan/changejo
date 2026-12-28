@@ -1,8 +1,10 @@
 """Run content extraction off the event loop, with a hard time limit where needed.
 
-Whole page (V1): linear-time code in a thread, as before.
+Whole page (V1) or whole JSON, without ignore rules: linear-time code in a
+thread, as before.
 
-CSS selector / XPath: a fresh worker process per extraction. Some expressions
+CSS selector / XPath / JSONPath, and any mode with ignore rules (V3, they are
+expressions too): a fresh worker process per extraction. Some expressions
 take a very long time on large pages (``//p[count(preceding::p) < 3]`` took
 10 s on a 0.8 MB page), and lxml's C code cannot be interrupted from inside
 the process. A separate process can be stopped: after
@@ -35,6 +37,7 @@ from app.services.extraction_errors import (
     EXTRACTION_TIMEOUT,
     ExtractionError,
 )
+from app.services.ignore_rules import Rules
 
 logger = logging.getLogger(__name__)
 
@@ -60,13 +63,14 @@ def extract_in_worker(
     config: ExtractionConfig,
     max_chars: int,
     max_matches: int,
+    rules: Rules = (),
 ) -> None:
     """Runs in the worker process. Sends ``_READY``, then exactly one outcome."""
     try:
         conn.send(_READY)
         try:
             content = process_content(
-                body, charset, config, max_chars=max_chars, max_matches=max_matches
+                body, charset, config, max_chars=max_chars, max_matches=max_matches, rules=rules
             )
         except ExtractionError as exc:
             conn.send(("error", exc.code, exc.message))
@@ -103,22 +107,25 @@ class ExtractionRunner:
             max_workers=settings.max_concurrent_checks,
         )
 
-    async def run(self, body: bytes, charset: str | None, config: ExtractionConfig) -> PageContent:
-        """Extract with ``config``. Raises ``ExtractionError`` (see extraction_errors.py)."""
-        if not needs_expression(config.mode):
+    async def run(
+        self, body: bytes, charset: str | None, config: ExtractionConfig, rules: Rules = ()
+    ) -> PageContent:
+        """Extract with ``config`` and ``rules``. Raises ``ExtractionError``
+        (see extraction_errors.py)."""
+        if not needs_expression(config.mode) and not rules:
             return await asyncio.to_thread(
                 process_content, body, charset, config, max_chars=self._max_chars
             )
         async with self._workers:
-            return await self._in_worker(body, charset, config)
+            return await self._in_worker(body, charset, config, rules)
 
     async def _in_worker(
-        self, body: bytes, charset: str | None, config: ExtractionConfig
+        self, body: bytes, charset: str | None, config: ExtractionConfig, rules: Rules
     ) -> PageContent:
         receiver, sender = _CONTEXT.Pipe(duplex=False)
         process = _CONTEXT.Process(
             target=self._target,
-            args=(sender, body, charset, config, self._max_chars, self._max_matches),
+            args=(sender, body, charset, config, self._max_chars, self._max_matches, rules),
             daemon=True,  # never outlives the backend
         )
         try:

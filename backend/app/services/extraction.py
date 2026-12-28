@@ -117,14 +117,15 @@ _NEWLINE = _Marker("\n")
 _CELL_SEPARATOR = _Marker(" | ")
 
 
-def render_tag_text(root: Tag) -> str:
+def render_tag_text(root: Tag, skip: frozenset[int] = frozenset()) -> str:
     """Readable text of ``root`` (a whole page or one element) and everything in it.
 
     Walk the tree once, in document order, writing text as we go.
 
     Linear time and an explicit stack (no recursion), so large or deeply
     nested hostile pages cannot make it slow or overflow the call stack.
-    The tree is never modified.
+    The tree is never modified. Elements whose ``id()`` is in ``skip`` (V3
+    ignore rules) are left out with everything inside them, like hidden ones.
     """
     out: list[str] = []
     stack: list[PageElement | _Marker] = [root]
@@ -141,7 +142,7 @@ def render_tag_text(root: Tag) -> str:
         if not isinstance(item, Tag):
             continue
         name = item.name
-        if name in REMOVED_TAGS or _is_hidden(item):
+        if name in REMOVED_TAGS or _is_hidden(item) or (skip and id(item) in skip):
             continue  # skip the element and everything inside it
         if name == "br":
             out.append("\n")
@@ -162,8 +163,9 @@ def render_tag_text(root: Tag) -> str:
     return "".join(out)
 
 
-def render_lxml_text(root: etree._Element) -> str:
-    """``render_tag_text`` for an lxml element: the same rules, the same output.
+def render_lxml_text(root: etree._Element, skip: frozenset[int] = frozenset()) -> str:
+    """``render_tag_text`` for an lxml element: the same rules, the same output
+    (``skip`` too: a skipped element's tail is text of its parent and is kept).
 
     lxml keeps text differently: an element's leading text is ``.text`` and
     the text after each child is that child's ``.tail`` (it belongs to the
@@ -186,6 +188,8 @@ def render_lxml_text(root: etree._Element) -> str:
         if not isinstance(name, str):
             continue  # comment or processing instruction (its tail is pushed separately)
         if name in REMOVED_TAGS or _is_hidden_attributes(item.get("hidden"), item.get("style")):
+            continue
+        if skip and id(item) in skip:
             continue
         if name == "br":
             out.append("\n")

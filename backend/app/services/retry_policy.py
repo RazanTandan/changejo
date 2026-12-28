@@ -5,7 +5,8 @@ out, could not connect, timed out, an invalid or incomplete response, and HTTP
 429, 500, 502, 503, 504. Everything else is permanent and is not retried:
 blocked or invalid URLs, TLS errors, other HTTP errors (e.g. 404), redirects
 refused, too large, wrong content type, invalid JSON, invalid expressions,
-no matches, extraction limits, internal errors. A permanent problem does not
+no matches, ignore rules that removed everything, extraction limits,
+internal errors. A permanent problem does not
 go away by asking again; retrying it would only bother the website.
 
 Schedule: at most ``MAX_RETRIES`` retries of one scheduled check, after about
@@ -60,6 +61,7 @@ class FailureCategory(StrEnum):
     INVALID_JSON = "invalid_json"
     INVALID_EXPRESSION = "invalid_expression"
     NO_MATCHES = "no_matches"
+    ALL_IGNORED = "all_ignored"
     EXTRACTION = "extraction"
     INTERRUPTED = "interrupted"
     SETTINGS_CHANGED = "settings_changed"
@@ -83,6 +85,7 @@ _CATEGORIES = {
     "invalid_json": FailureCategory.INVALID_JSON,
     "invalid_expression": FailureCategory.INVALID_EXPRESSION,
     "no_matches": FailureCategory.NO_MATCHES,
+    "all_content_ignored": FailureCategory.ALL_IGNORED,
     "too_many_matches": FailureCategory.EXTRACTION,
     "extraction_timeout": FailureCategory.EXTRACTION,
     "extraction_failed": FailureCategory.EXTRACTION,

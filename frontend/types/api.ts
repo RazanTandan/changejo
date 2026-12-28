@@ -46,6 +46,19 @@ export type CheckRunStatus = "running" | "baseline" | "unchanged" | "changed" | 
 export type ExtractionMode =
   "html_full_page" | "html_css_selector" | "html_xpath" | "json_full" | "json_path";
 
+/** A part of the watched content left out of the comparison (V3). */
+export type IgnoreRuleKind = "css" | "xpath" | "jsonpath";
+
+export interface IgnoreRule {
+  kind: IgnoreRuleKind;
+  expression: string;
+}
+
+export interface IgnoreRuleResult extends IgnoreRule {
+  /** Elements/values this rule removed inside the watched part. */
+  match_count: number;
+}
+
 export interface Monitor {
   id: number;
   name: string;
@@ -64,6 +77,9 @@ export interface Monitor {
   last_error: string | null;
   /** Retries done for the current scheduled check (V2); then next_check_at is the retry. */
   retry_attempt: number;
+  /** V3: the current settings version and its ignore rules. */
+  settings_version: number | null;
+  ignore_rules: IgnoreRule[];
 }
 
 export interface Page<T> {
@@ -89,6 +105,11 @@ export interface PreviewResponse {
   extraction_expression: string | null;
   /** Elements/values matched (0 is shown with a warning); null for the whole page. */
   match_count: number | null;
+  /** V3: what each ignore rule removed, and the text that would be compared
+   * (null when it is the same as text). Untrusted: display as plain text. */
+  ignore_rules: IgnoreRuleResult[];
+  comparison_text: string | null;
+  comparison_text_length: number;
   warnings: string[];
 }
 
@@ -128,6 +149,7 @@ export type FailureCategory =
   | "content_type"
   | "invalid_json"
   | "invalid_expression"
+  | "all_ignored"
   | "no_matches"
   | "extraction"
   | "interrupted"
@@ -162,6 +184,8 @@ export interface Observation extends ObservationSummary {
   // What was compared, when it differs from extracted_text; null: the
   // extracted text itself was compared. Untrusted: display as plain text.
   comparison_text: string | null;
+  /** The settings version's ignore rules and what each removed from this text. */
+  ignore_rules: IgnoreRuleResult[];
 }
 
 export interface ChangeSummary {

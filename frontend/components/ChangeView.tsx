@@ -6,7 +6,7 @@ import { use } from "react";
 import { DiffView } from "@/components/DiffView";
 import { safeHref, type IdParams } from "@/components/MonitorDetail";
 import { ErrorState, Loading, Notice, TextBlock } from "@/components/ui";
-import { describeWatch } from "@/lib/extraction";
+import { describeRule, describeWatch, isJson } from "@/lib/extraction";
 import { formatCount, formatDateTime } from "@/lib/format";
 import { useApi } from "@/lib/useApi";
 import type { ChangeDetail, Observation } from "@/types/api";
@@ -136,10 +136,38 @@ export function ObservationView({ id }: { id: string }) {
           {formatCount(o.text_length)} characters
           {o.text_truncated && " (cut at the configured size limit)"}
         </dd>
+        {o.ignore_rules.length > 0 && (
+          <>
+            <dt>Ignore rules</dt>
+            <dd>
+              <ul className="plain-list">
+                {o.ignore_rules.map((rule) => (
+                  <li key={`${rule.kind}:${rule.expression}`} className="break">
+                    {describeRule(rule)}{" "}
+                    <span className="muted">
+                      — removed {formatCount(rule.match_count)}{" "}
+                      {isJson(o.extraction_mode) ? "value" : "element"}
+                      {rule.match_count === 1 ? "" : "s"}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
         <dt>Fingerprint</dt>
         <dd className="mono break">{o.content_hash}</dd>
       </dl>
       <TextBlock text={o.extracted_text} label="Saved page text" />
+      {o.comparison_text !== null && (
+        <details className="card">
+          <summary>
+            What was compared ({formatCount(o.comparison_text.length)} characters, without what the
+            ignore rules removed)
+          </summary>
+          <TextBlock text={o.comparison_text} label="Compared text" />
+        </details>
+      )}
     </div>
   );
 }

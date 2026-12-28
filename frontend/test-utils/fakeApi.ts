@@ -54,6 +54,8 @@ export function monitor(overrides: Record<string, unknown> = {}) {
     last_status: "unchanged",
     last_error: null,
     retry_attempt: 0,
+    settings_version: 1,
+    ignore_rules: [],
     ...overrides,
   };
 }

@@ -31,6 +31,9 @@ const PREVIEW = {
   extraction_expression: null,
   match_count: null,
   warnings: [],
+  ignore_rules: [],
+  comparison_text: null,
+  comparison_text_length: 35,
 };
 
 const CSS_PREVIEW = {

@@ -188,6 +188,9 @@ describe("MonitorDetail: what is watched", () => {
           extraction_expression: "h1",
           match_count: 1,
           warnings: [],
+          ignore_rules: [],
+          comparison_text: null,
+          comparison_text_length: 8,
         }),
     });
     render(<MonitorDetail id="1" />);
@@ -200,6 +203,7 @@ describe("MonitorDetail: what is watched", () => {
       url: "https://example.com/news",
       extraction_mode: "html_css_selector",
       extraction_expression: "h1",
+      ignore_rules: [],
     });
   });
 
@@ -306,5 +310,59 @@ describe("MonitorDetail: retries and conditional requests", () => {
     expect(screen.getByText(/Page not available/)).toBeTruthy();
     expect(screen.getByText(/Not retried: this kind of problem/)).toBeTruthy();
     expect(screen.getByRole("link", { name: /Not modified \(HTTP 304\)/ })).toBeTruthy();
+  });
+});
+
+describe("MonitorDetail: ignore rules", () => {
+  const rules = [{ kind: "css", expression: ".date" }];
+
+  it("lists the monitor's ignore rules", async () => {
+    routes({ "GET /monitors/1": () => json(monitor({ ignore_rules: rules })) });
+    render(<MonitorDetail id="1" />);
+    const label = await screen.findByText("Ignoring");
+    expect(label.nextElementSibling?.textContent).toBe("CSS selector: .date");
+  });
+
+  it("does not show the row without rules", async () => {
+    routes();
+    render(<MonitorDetail id="1" />);
+    await screen.findByText("Watching");
+    expect(screen.queryByText("Ignoring")).toBeNull();
+  });
+
+  it("saves new rules with one PATCH after confirming", async () => {
+    const api = routes({ "PATCH /monitors/1": () => json(monitor({ ignore_rules: rules })) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByLabelText("Add a rule"), { target: { value: ".date" } });
+    fireEvent.click(screen.getByRole("button", { name: "Add" }));
+    fireEvent.click(screen.getByRole("button", { name: "Save ignore rules…" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Save ignore rules" }));
+    expect(await screen.findByText(/Ignore rules saved/)).toBeTruthy();
+    const patches = api.calls.filter((c) => c.method === "PATCH");
+    expect(patches.map((c) => c.body)).toEqual([{ ignore_rules: rules }]);
+  });
+
+  it("previews a new selection with the current rules when they fit", async () => {
+    const api = routes({ "GET /monitors/1": () => json(monitor({ ignore_rules: rules })) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
+    await waitFor(() => expect(api.calls.some((c) => c.path === "/monitors/preview")).toBe(true));
+    expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
+      url: "https://example.com/news",
+      extraction_mode: "html_full_page",
+      ignore_rules: rules,
+    });
+  });
+
+  it("warns that HTML rules must go before switching to JSON", async () => {
+    routes({ "GET /monitors/1": () => json(monitor({ ignore_rules: rules })) });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.queryByText(/The current ignore rules are for HTML/)).toBeNull();
+    const select = (await screen.findByLabelText("What to watch")) as HTMLSelectElement;
+    fireEvent.change(select, { target: { value: "json_full" } });
+    expect(screen.getByText(/The current ignore rules are for HTML/)).toBeTruthy();
   });
 });

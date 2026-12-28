@@ -19,6 +19,7 @@ export const FAILURE_LABELS: Record<FailureCategory, string> = {
   invalid_json: "Invalid JSON",
   invalid_expression: "Invalid expression",
   no_matches: "Nothing matched",
+  all_ignored: "Everything ignored by the rules",
   extraction: "Could not read the selected part",
   interrupted: "Stopped (the backend was shutting down)",
   settings_changed: "Discarded (the settings changed)",

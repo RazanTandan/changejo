@@ -25,10 +25,20 @@ the dialect cannot change by surprise). Its regular-expression functions
 ``match()`` and ``search()`` are removed; ``length()``, ``count()`` and
 ``value()`` remain. Results come in the order RFC 9535 defines (arrays in
 their order; object members, which RFC 9535 leaves unordered, by key).
+
+Ignore rules (V3, ``ignore_rules.py``): every JSONPath match has an exact
+location (``('items', 0, 'id')``). A rule's matches inside a watched value
+are removed from a filtered copy of it (the parsed document itself is never
+changed): an object member from its object, an array element from its array
+(the others keep their order), or the watched value itself if a rule matches
+exactly it. Removal is by location in the original document, so removing one
+match never shifts another.
 """
 
 import json
 import re
+from collections.abc import Sequence
+from dataclasses import dataclass
 from functools import cache
 from typing import Any
 
@@ -95,21 +105,96 @@ def compile_jsonpath(expression: str) -> jsonpath.JSONPathQuery:
         raise ExtractionError(INVALID_EXPRESSION, _jsonpath_message(exc)) from None
 
 
+Location = tuple[str | int, ...]
+
+
 def select_json(value: Any, query: jsonpath.JSONPathQuery, *, max_matches: int) -> list[Any]:
     """The values ``query`` (from ``compile_jsonpath``) selects, in RFC 9535 order."""
-    matches: list[Any] = []
+    return [match for _, match in select_json_nodes(value, query, max_matches=max_matches)]
+
+
+def select_json_nodes(
+    value: Any, query: jsonpath.JSONPathQuery, *, max_matches: int, what: str = "The JSONPath"
+) -> list[tuple[Location, Any]]:
+    """Like ``select_json``, with each value's location in ``value``."""
+    matches: list[tuple[Location, Any]] = []
     try:
         for node in query.finditer(value):
             if len(matches) == max_matches:
                 raise ExtractionError(
                     TOO_MANY_MATCHES,
-                    f"The JSONPath matches more than {max_matches:,} values. "
-                    "Make it more specific.",
+                    f"{what} matches more than {max_matches:,} values. Make it more specific.",
                 )
-            matches.append(node.value)
+            matches.append((tuple(node.location), node.value))
     except jsonpath.JSONPathError as exc:
         raise ExtractionError(INVALID_EXPRESSION, _jsonpath_message(exc)) from None
     return matches
+
+
+@dataclass(frozen=True)
+class JsonRemoval:
+    values: list[Any]  # the watched values that are left, filtered, in order
+    counts: tuple[int, ...]  # per rule: values it removed inside the watched part
+
+
+def remove_json_matches(
+    document: Any,
+    watched: Sequence[tuple[Location, Any]],
+    rules: Sequence[jsonpath.JSONPathQuery],
+    *,
+    max_matches: int,
+) -> JsonRemoval:
+    """Filter the ``watched`` values of ``document`` with the ignore ``rules``."""
+    at: dict[Location, list[int]] = {}
+    for index, (location, _) in enumerate(watched):
+        at.setdefault(location, []).append(index)
+    # Per watched value: what to remove, as paths relative to it.
+    removals: list[list[Location]] = [[] for _ in watched]
+    counts: list[int] = []
+    for number, rule in enumerate(rules, start=1):
+        count = 0
+        nodes = select_json_nodes(
+            document, rule, max_matches=max_matches, what=f"Ignore rule {number}"
+        )
+        for location, _ in nodes:
+            inside = False
+            for depth in range(len(location) + 1):
+                for index in at.get(location[:depth], ()):
+                    removals[index].append(location[depth:])
+                    inside = True
+            count += inside
+        counts.append(count)
+    values = []
+    for (_, value), paths in zip(watched, removals, strict=True):
+        kept = _without(value, paths)
+        if kept is not _REMOVED:
+            values.append(kept)
+    return JsonRemoval(values, tuple(counts))
+
+
+_REMOVED = object()
+
+
+def _without(value: Any, paths: list[Location]) -> Any:
+    """``value`` without what ``paths`` point to (``_REMOVED`` if itself).
+
+    Recurses only along the paths (at most ``MAX_DEPTH`` deep); untouched
+    parts are shared with the original, never copied or changed.
+    """
+    if not paths:
+        return value
+    if any(not path for path in paths):
+        return _REMOVED
+    below: dict[str | int, list[Location]] = {}
+    for path in paths:
+        below.setdefault(path[0], []).append(path[1:])
+    if isinstance(value, dict):
+        members = ((key, _without(item, below.get(key, []))) for key, item in value.items())
+        return {key: item for key, item in members if item is not _REMOVED}
+    if isinstance(value, list):
+        elements = (_without(item, below.get(index, [])) for index, item in enumerate(value))
+        return [item for item in elements if item is not _REMOVED]
+    return value  # a scalar has nothing inside it
 
 
 @cache

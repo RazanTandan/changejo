@@ -1,7 +1,7 @@
 // What a monitor watches: labels, examples and short descriptions for the
 // extraction modes (backend: app/services/extraction_config.py).
 
-import type { ExtractionMode } from "@/types/api";
+import type { ExtractionMode, IgnoreRule, IgnoreRuleKind } from "@/types/api";
 
 export const MODE_LABELS: Record<ExtractionMode, string> = {
   html_full_page: "Whole page",
@@ -78,3 +78,52 @@ export function describeWatch(mode: ExtractionMode, expression: string | null): 
   if (!needsExpression(mode) || !expression) return MODE_LABELS[mode];
   return `${expressionName(mode)}: ${expression}`;
 }
+
+// --- ignore rules (V3; backend: app/services/ignore_rules.py) -------------------
+
+export const MAX_IGNORE_RULES = 20;
+
+export const RULE_KIND_LABELS: Record<IgnoreRuleKind, string> = {
+  css: "CSS selector",
+  xpath: "XPath",
+  jsonpath: "JSONPath",
+};
+
+/** The kinds of ignore rule that work with a mode: CSS/XPath on HTML, JSONPath on JSON. */
+export function ruleKinds(mode: ExtractionMode): IgnoreRuleKind[] {
+  return isJson(mode) ? ["jsonpath"] : ["css", "xpath"];
+}
+
+/** Whether every rule works with ``mode`` (else they must be replaced first). */
+export function rulesFit(mode: ExtractionMode, rules: IgnoreRule[]): boolean {
+  const kinds = ruleKinds(mode);
+  return rules.every((rule) => kinds.includes(rule.kind));
+}
+
+export function describeRule(rule: IgnoreRule): string {
+  return `${RULE_KIND_LABELS[rule.kind]}: ${rule.expression}`;
+}
+
+export function sameRules(a: IgnoreRule[], b: IgnoreRule[]): boolean {
+  return (
+    a.length === b.length &&
+    a.every((rule, i) => rule.kind === b[i].kind && rule.expression === b[i].expression)
+  );
+}
+
+export const RULE_EXAMPLES: Record<IgnoreRuleKind, { expression: string; meaning: string }[]> = {
+  css: [
+    { expression: ".timestamp", meaning: "elements with the class “timestamp”" },
+    { expression: "#visitor-count", meaning: "the element with id “visitor-count”" },
+    { expression: "aside, .ad", meaning: "sidebars and ads" },
+  ],
+  xpath: [
+    { expression: "//span[@class='date']", meaning: "every <span> with the class “date”" },
+    { expression: "//footer", meaning: "the page footer" },
+  ],
+  jsonpath: [
+    { expression: "$.updated_at", meaning: "the top-level “updated_at” value" },
+    { expression: "$..request_id", meaning: "every “request_id”, at any depth" },
+    { expression: "$.items[*].views", meaning: "“views” of every item" },
+  ],
+};

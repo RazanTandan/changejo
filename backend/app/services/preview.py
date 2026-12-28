@@ -2,7 +2,8 @@
 
 Unlike a check, a selector that matches nothing is not an error here: the
 preview shows "0 matches" with an explanation, and saving is still allowed
-(the part may appear later).
+(the part may appear later). The same goes for ignore rules (V3): a rule that
+removes nothing, or rules that remove everything, are warnings here.
 """
 
 import re
@@ -15,6 +16,7 @@ from app.services.errors import PageFetchError, ServiceError
 from app.services.extraction_config import ExtractionConfig, accepts
 from app.services.extraction_errors import ExtractionError
 from app.services.extraction_runner import ExtractionRunner
+from app.services.ignore_rules import KIND_LABELS, Rules
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher
 
 _NEEDS_JAVASCRIPT = re.compile(
@@ -52,6 +54,14 @@ WARNING_NO_TEXT = (
     "The selected part contains no readable text. It may be hidden, a script or style, "
     "or filled in later by JavaScript, which this tool does not run."
 )
+WARNING_RULE_UNUSED = (
+    "Ignore rule {number} ({kind} {expression}) removes nothing here. That is fine if what "
+    "it is meant for comes and goes; otherwise check the rule."
+)
+WARNING_ALL_IGNORED = (
+    "The ignore rules remove everything that is watched, so there would be nothing to "
+    "compare: checks will fail until the rules leave something."
+)
 WARNING_TRUNCATED = (
     "The page has more text than the configured limit ({limit} characters). "
     "Only the first part is monitored; changes after it will not be detected."
@@ -81,24 +91,27 @@ class PagePreview:
 async def preview_page(
     url: str,
     config: ExtractionConfig,
+    rules: Rules = (),
     *,
     fetcher: SafeFetcher,
     extraction: ExtractionRunner,
     settings: Settings,
 ) -> PagePreview:
-    """``config`` must already be validated (``validate_config``)."""
+    """``config`` and ``rules`` must already be validated (``validate_config``,
+    ``validate_rules``)."""
     try:
         result = await fetcher.fetch(url, accept=accepts(config.mode))
     except FetchError as exc:
         raise PageFetchError(exc.code, exc.message) from exc
     try:
-        content = await extraction.run(result.body, result.charset, config)
+        content = await extraction.run(result.body, result.charset, config, rules)
     except ExtractionError as exc:
         raise PreviewExtractionError(exc.code, exc.message) from exc
     if config.mode == ExtractionMode.HTML_FULL_PAGE:
         warnings = _warnings(content, settings)
     else:
         warnings = _selection_warnings(content, config, settings)
+    warnings.extend(_rule_warnings(content, rules))
     return PagePreview(fetch=result, config=config, content=content, warnings=warnings)
 
 
@@ -117,6 +130,22 @@ def _selection_warnings(
     if content.truncated:
         warnings.append(WARNING_TRUNCATED.format(limit=settings.max_extracted_text_chars))
     return warnings
+
+
+def _rule_warnings(content: PageContent, rules: Rules) -> list[str]:
+    if not rules or content.match_count == 0:
+        return []  # nothing selected: the "no matches" warning says it all
+    if content.text and not content.comparison_text:
+        return [WARNING_ALL_IGNORED]
+    return [
+        WARNING_RULE_UNUSED.format(
+            number=number, kind=KIND_LABELS[rule.kind], expression=rule.expression
+        )
+        for number, (rule, count) in enumerate(
+            zip(rules, content.ignore_counts, strict=True), start=1
+        )
+        if count == 0
+    ]
 
 
 def _warnings(content: PageContent, settings: Settings) -> list[str]:

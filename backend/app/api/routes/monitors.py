@@ -14,16 +14,22 @@ from app.api.routes.history import observation_summary
 from app.api.schemas.errors import ErrorResponse
 from app.api.schemas.history import ChangeSummary, CheckRunOut, ObservationSummary, Page
 from app.api.schemas.monitors import (
+    IgnoreRuleOut,
+    IgnoreRuleResult,
     MonitorCreate,
     MonitorList,
     MonitorOut,
     MonitorUpdate,
     PreviewRequest,
     PreviewResponse,
+    to_rules,
 )
+from app.db.models import ComparisonConfig, Monitor
 from app.services import history
 from app.services import monitors as service
+from app.services.comparison_configs import current_configs
 from app.services.extraction_config import validate_config
+from app.services.ignore_rules import validate_rules
 from app.services.preview import preview_page
 
 # The preview response shows at most this much text (the browser does not
@@ -41,6 +47,26 @@ router = APIRouter(
 
 MonitorId = Annotated[int, Path(ge=1)]
 
+_CURRENT_SETTINGS = {"settings_version", "ignore_rules"}
+
+
+def _monitor_out(monitor: Monitor, config: ComparisonConfig | None) -> MonitorOut:
+    own = {
+        name: getattr(monitor, name)
+        for name in MonitorOut.model_fields
+        if name not in _CURRENT_SETTINGS
+    }
+    return MonitorOut(
+        **own,
+        settings_version=config.version if config is not None else None,
+        ignore_rules=[IgnoreRuleOut(**rule) for rule in config.ignore_rules] if config else [],
+    )
+
+
+async def monitor_out(session: SessionDep, monitor: Monitor) -> MonitorOut:
+    configs = await current_configs(session, [monitor.id])
+    return _monitor_out(monitor, configs.get(monitor.id))
+
 
 @router.get("", response_model=MonitorList)
 async def list_monitors(
@@ -49,8 +75,9 @@ async def list_monitors(
     offset: Annotated[int, Query(ge=0)] = 0,
 ) -> MonitorList:
     items, total = await service.list_monitors(session, limit=limit, offset=offset)
+    configs = await current_configs(session, [m.id for m in items])
     return MonitorList(
-        items=[MonitorOut.model_validate(m) for m in items],
+        items=[_monitor_out(m, configs.get(m.id)) for m in items],
         total=total,
         limit=limit,
         offset=offset,
@@ -69,10 +96,11 @@ async def create_monitor(
         check_interval_seconds=body.check_interval_seconds,
         extraction_mode=body.extraction_mode,
         extraction_expression=body.extraction_expression,
+        ignore_rules=to_rules(body.ignore_rules) or (),
         settings=settings,
     )
     scheduler.wake()  # take the baseline now, not at the next poll
-    return MonitorOut.model_validate(monitor)
+    return await monitor_out(session, monitor)
 
 
 @router.post(
@@ -86,14 +114,16 @@ async def preview(
     """Fetch a URL safely and show the text a monitor with these extraction
     settings would compare. Does not save anything.
 
-    An invalid expression is refused before anything is fetched (422,
-    ``invalid_expression``).
+    An invalid expression or ignore rule is refused before anything is
+    fetched (422, ``invalid_expression``).
     """
     config = validate_config(body.extraction_mode, body.extraction_expression)
+    rules = validate_rules(config.mode, to_rules(body.ignore_rules) or ())
     result = await preview_page(
-        body.url, config, fetcher=fetcher, extraction=extraction, settings=settings
+        body.url, config, rules, fetcher=fetcher, extraction=extraction, settings=settings
     )
     text = result.content.text
+    compared = result.content.comparison_text
     return PreviewResponse(
         requested_url=result.fetch.requested_url,
         final_url=result.fetch.final_url,
@@ -109,13 +139,19 @@ async def preview(
         extraction_mode=result.config.mode,
         extraction_expression=result.config.expression,
         match_count=result.content.match_count,
+        ignore_rules=[
+            IgnoreRuleResult(kind=rule.kind, expression=rule.expression, match_count=count)
+            for rule, count in zip(rules, result.content.ignore_counts, strict=True)
+        ],
+        comparison_text=None if compared == text else compared[:PREVIEW_TEXT_CHARS],
+        comparison_text_length=len(compared),
         warnings=result.warnings,
     )
 
 
 @router.get("/{monitor_id}", response_model=MonitorOut)
 async def get_monitor(monitor_id: MonitorId, session: SessionDep) -> MonitorOut:
-    return MonitorOut.model_validate(await service.get_monitor(session, monitor_id))
+    return await monitor_out(session, await service.get_monitor(session, monitor_id))
 
 
 @router.patch("/{monitor_id}", response_model=MonitorOut)
@@ -126,9 +162,9 @@ async def update_monitor(
     settings: SettingsDep,
     scheduler: SchedulerDep,
 ) -> MonitorOut:
-    """Edit name, interval, URL, and/or extraction settings.
+    """Edit name, interval, URL, extraction settings and/or ignore rules.
 
-    A URL or extraction settings change starts a new baseline.
+    A URL, extraction settings or ignore rules change starts a new baseline.
     """
     monitor = await service.update_monitor(
         session,
@@ -138,15 +174,16 @@ async def update_monitor(
         check_interval_seconds=body.check_interval_seconds,
         extraction_mode=body.extraction_mode,
         extraction_expression=body.extraction_expression,
+        ignore_rules=to_rules(body.ignore_rules),
         settings=settings,
     )
     scheduler.wake()  # a new baseline makes a check due now
-    return MonitorOut.model_validate(monitor)
+    return await monitor_out(session, monitor)
 
 
 @router.post("/{monitor_id}/pause", response_model=MonitorOut)
 async def pause_monitor(monitor_id: MonitorId, session: SessionDep) -> MonitorOut:
-    return MonitorOut.model_validate(await service.pause_monitor(session, monitor_id))
+    return await monitor_out(session, await service.pause_monitor(session, monitor_id))
 
 
 @router.post("/{monitor_id}/resume", response_model=MonitorOut)
@@ -156,7 +193,7 @@ async def resume_monitor(
     """Resume checks; one runs right away."""
     monitor = await service.resume_monitor(session, monitor_id)
     scheduler.wake()
-    return MonitorOut.model_validate(monitor)
+    return await monitor_out(session, monitor)
 
 
 @router.delete("/{monitor_id}", status_code=status.HTTP_204_NO_CONTENT)

@@ -5,8 +5,8 @@ settings (mode and expression), the ignore rules and the comparison options.
 The newest version is the monitor's current one:
 
 - creating a monitor creates version 1;
-- an edit of the extraction settings adds the next version (and, as in V2,
-  starts a new baseline); a URL, name or interval edit keeps the version;
+- an edit of the extraction settings or the ignore rules adds the next
+  version (and starts a new baseline); a URL, name or interval edit keeps it;
 - every saved text records the version it was made with, and a check only
   compares texts made with the same version.
 
@@ -15,12 +15,14 @@ All writers call these functions inside the caller's write transaction
 """
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.models import ComparisonConfig, Monitor
+from app.services.ignore_rules import Rules, rules_to_json
 
 logger = logging.getLogger(__name__)
 
@@ -34,10 +36,33 @@ async def latest_config(session: AsyncSession, monitor_id: int) -> ComparisonCon
     )
 
 
+async def current_configs(
+    session: AsyncSession, monitor_ids: Sequence[int]
+) -> dict[int, ComparisonConfig]:
+    """The newest version of each monitor (one query), by monitor ID."""
+    if not monitor_ids:
+        return {}
+    newest = (
+        select(ComparisonConfig.monitor_id, func.max(ComparisonConfig.version).label("version"))
+        .where(ComparisonConfig.monitor_id.in_(monitor_ids))
+        .group_by(ComparisonConfig.monitor_id)
+        .subquery()
+    )
+    rows = await session.scalars(
+        select(ComparisonConfig).join(
+            newest,
+            (ComparisonConfig.monitor_id == newest.c.monitor_id)
+            & (ComparisonConfig.version == newest.c.version),
+        )
+    )
+    return {config.monitor_id: config for config in rows}
+
+
 async def add_config_version(
-    session: AsyncSession, monitor: Monitor, now: datetime
+    session: AsyncSession, monitor: Monitor, now: datetime, ignore_rules: Rules = ()
 ) -> ComparisonConfig:
-    """Record the monitor's current settings as its next version.
+    """Record the monitor's current extraction settings, with ``ignore_rules``
+    (already validated for them), as its next version.
 
     The monitor must have been flushed (it needs its ID).
     """
@@ -49,7 +74,7 @@ async def add_config_version(
         version=(highest or 0) + 1,
         extraction_mode=monitor.extraction_mode,
         extraction_expression=monitor.extraction_expression,
-        ignore_rules=[],
+        ignore_rules=rules_to_json(ignore_rules),
         normalization={},
         created_at=now,
     )
@@ -66,7 +91,8 @@ async def current_config(
     Normally the newest version. If there is none, or its extraction settings
     are not the monitor's (which only a bug or a hand-edited database can
     cause), a new version is recorded rather than comparing with the wrong
-    settings: the next check then starts a new baseline.
+    settings: the next check then starts a new baseline. It has no ignore
+    rules (the old ones may not suit the settings): nothing is hidden.
     """
     config = await latest_config(session, monitor.id)
     if config is not None and (

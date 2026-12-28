@@ -277,6 +277,40 @@ comparing without a new baseline. Tested on copies of the founder's real databas
 - `ignored_count` (observations) comes with the ignore rules in V3-2; the
   `change_events` columns with the diffs in V3-4.
 
+### 3.11 As built in V3-2 (differences from 3.2, 3.3, 3.7 and 3.8)
+
+- **Counts per rule**: `observations.ignored_counts` is a JSON list with one count per
+  rule of the observation's settings version (NULL = the version has no rules), not a
+  single `ignored_count`, so each check shows which rule removed what. Migration
+  `b2863213b015` adds the column with a CHECK that it is a JSON array.
+- **All rules are evaluated on the whole document**, CSS rules too (not only XPath);
+  only matches inside the watched part that the text would show count and are
+  removed. A match inside a hidden or script element counts 0.
+- **Match limit per rule**, not on the total: each rule may match at most
+  `APP_EXTRACTION_MAX_MATCHES` elements or values in the whole document
+  (`too_many_matches` names the rule), which also bounds the work before filtering.
+- **Mixing trees**: positions are carried over between the BeautifulSoup and lxml
+  trees and verified by tag name; the error message says which kind of rule fits
+  (CSS for the whole page or a CSS selection, XPath for an XPath selection).
+- **JSON** removal works on the location tuples of RFC 9535 nodes: a rule match at or
+  below a watched value is removed from a filtered copy (`_without`); untouched parts
+  are shared, never copied or changed.
+- **"All ignored"** means: the extracted text is not empty and the compared text is.
+  An empty page or selection with rules is not "all ignored" (it behaves as before).
+  The preview shows a warning instead of failing; checks fail with
+  `all_content_ignored` (failure category `all_ignored`, permanent: no retries).
+- Rules always run in the time-limited worker process, also for the whole page or
+  whole JSON (whose extraction alone stays in a thread).
+- **Mode switches**: an edit to a mode whose kind of rules differs is refused (422)
+  unless the same request replaces the rules; an edit that sends no rules keeps the
+  current ones.
+- **UI**: the rules editor (list, add, remove, preview with the draft rules, save
+  with the new-baseline confirmation) is a section of the monitor's Edit panel; the
+  "Comparison settings" card of 3.7 comes with V3-5. The monitor page lists the
+  current rules; a saved version's page shows each rule's count and the compared text.
+  Add monitor is unchanged (rules are added after creation; the API accepts them on
+  create).
+
 ## 4. Milestones (as in the roadmap)
 
 | # | Content | Ends with |

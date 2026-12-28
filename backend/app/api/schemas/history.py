@@ -8,6 +8,7 @@ from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
+from app.api.schemas.monitors import IgnoreRuleResult
 from app.db.models import CheckRunStatus, ExtractionMode
 from app.services.retry_policy import FailureCategory, failure_category, is_temporary
 
@@ -90,6 +91,8 @@ class ObservationOut(ObservationSummary):
     # What was compared, when it differs from ``extracted_text`` (V3 ignore
     # rules and options); null: the extracted text itself was compared.
     comparison_text: str | None
+    # The settings version's ignore rules and what each removed from this text.
+    ignore_rules: list[IgnoreRuleResult]
 
 
 class ChangeSummary(BaseModel):

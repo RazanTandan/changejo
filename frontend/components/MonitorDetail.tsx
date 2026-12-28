@@ -6,6 +6,7 @@ import { use, useState, type FormEvent } from "react";
 
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { HistoryTabs } from "@/components/HistoryTabs";
+import { IgnoreRulesForm } from "@/components/IgnoreRulesForm";
 import { IntervalSelect } from "@/components/IntervalSelect";
 import { PreviewResult } from "@/components/PreviewResult";
 import {
@@ -18,10 +19,24 @@ import {
 } from "@/components/ui";
 import { WatchFields } from "@/components/WatchFields";
 import { apiDelete, apiPatch, apiPost, errorMessage } from "@/lib/api";
-import { describeWatch, needsExpression, watchSettings } from "@/lib/extraction";
+import {
+  describeRule,
+  describeWatch,
+  isJson,
+  needsExpression,
+  rulesFit,
+  watchSettings,
+} from "@/lib/extraction";
 import { formatDateTime, formatInterval, formatRelative } from "@/lib/format";
 import { useApi, useNow } from "@/lib/useApi";
-import type { CheckRun, ExtractionMode, Monitor, PreviewResponse, PublicConfig } from "@/types/api";
+import type {
+  CheckRun,
+  ExtractionMode,
+  IgnoreRule,
+  Monitor,
+  PreviewResponse,
+  PublicConfig,
+} from "@/types/api";
 
 const REFRESH_MS = 10_000;
 
@@ -185,6 +200,10 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
       const result = await apiPost<PreviewResponse>("/monitors/preview", {
         url: monitor.url,
         ...watchBody,
+        // The current ignore rules apply to the new selection too (if they suit it).
+        ...(rulesFit(watchMode, monitor.ignore_rules)
+          ? { ignore_rules: monitor.ignore_rules }
+          : {}),
       });
       setWatchPreview({ kind: "ok", result });
     } catch (error) {
@@ -199,6 +218,14 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
       setEditing(false);
       return "Now watching the new selection. A new baseline will be taken at the next check.";
     }).finally(() => setDialog(null));
+  }
+
+  function saveRules(rules: IgnoreRule[]): Promise<void> {
+    return act("rules", async () => {
+      await apiPatch(`/monitors/${monitor.id}`, { ignore_rules: rules });
+      setEditing(false);
+      return "Ignore rules saved. A new baseline will be taken at the next check.";
+    });
   }
 
   async function remove() {
@@ -272,6 +299,20 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
         <dd className="break">
           {describeWatch(monitor.extraction_mode, monitor.extraction_expression)}
         </dd>
+        {monitor.ignore_rules.length > 0 && (
+          <>
+            <dt>Ignoring</dt>
+            <dd>
+              <ul className="plain-list">
+                {monitor.ignore_rules.map((rule) => (
+                  <li key={`${rule.kind}:${rule.expression}`} className="break">
+                    {describeRule(rule)}
+                  </li>
+                ))}
+              </ul>
+            </dd>
+          </>
+        )}
         <dt>Check every</dt>
         <dd>{formatInterval(monitor.check_interval_seconds)}</dd>
         <dt>Created</dt>
@@ -410,8 +451,15 @@ function Overview({ monitor, onChanged }: { monitor: Monitor; onChanged: () => v
                 )}
                 {watchPreview.kind === "ok" && <PreviewResult result={watchPreview.result} />}
               </div>
+              {!rulesFit(watchMode, monitor.ignore_rules) && (
+                <p className="muted small">
+                  The current ignore rules are for {isJson(watchMode) ? "HTML" : "JSON"}: remove
+                  them under “Ignore parts of what is watched” first, or this change is refused.
+                </p>
+              )}
             </form>
           )}
+          <IgnoreRulesForm monitor={monitor} busy={busy !== null} onSave={saveRules} />
         </div>
       )}
 

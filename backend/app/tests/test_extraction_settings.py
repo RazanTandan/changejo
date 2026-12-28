@@ -238,7 +238,7 @@ async def test_settings_edit_during_check_discards_the_old_result(
     site.gate.set()
     run = (await asyncio.wait_for(task, timeout=5)).json()
     assert run["status"] == "failed" and run["error_code"] == "url_changed"
-    assert "extraction settings" in run["error_message"]
+    assert "comparison settings" in run["error_message"]
     assert await count(app, Observation) == 0
 
 

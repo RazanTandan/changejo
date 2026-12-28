@@ -261,6 +261,11 @@ button:disabled {
   color: var(--bg);
 }
 
+.button-small {
+  padding: 0.15rem 0.6rem;
+  font-size: 0.9rem;
+}
+
 label {
   font-weight: 600;
   margin-bottom: -0.6rem;
@@ -316,6 +321,43 @@ input[aria-invalid="true"] {
 .examples {
   margin: 0;
   padding-left: 1.25rem;
+}
+
+.plain-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.plain-list > li + li {
+  margin-top: 0.25rem;
+}
+
+/* Ignore rules (V3): one rule per row, its Remove button at the end. */
+.rule-list {
+  margin: 0;
+  padding-left: 1.5rem;
+}
+
+.rule-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.5rem;
+}
+
+.rule-list > li + li {
+  margin-top: 0.35rem;
+}
+
+.rule-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.rule-add input {
+  flex: 1 1 16rem;
 }
 
 /* --- badges and notices ----------------------------------------------------- */

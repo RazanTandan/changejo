@@ -22,7 +22,8 @@ A failed fetch records a failed run and the error. It never creates,
 replaces, or deletes an observation, so the last good text is kept. The same
 holds when a CSS selector or XPath matches nothing (``no_matches``): a
 redesigned page must not look like "everything was removed", and the monitor
-never falls back to the whole page. Expression modes are extracted in a
+never falls back to the whole page. Likewise if the ignore rules (V3) leave
+nothing to compare (``all_content_ignored``). Expression modes are extracted in a
 time-limited worker process (``extraction_runner.py``).
 
 Overlap: a monitor can only have one check at a time. ``CheckRunner`` keeps
@@ -30,7 +31,8 @@ the IDs of monitors being checked in memory. That is enough because V1 runs a
 single backend process; runs left ``running`` by a crash are marked failed at
 startup (``recover_interrupted_runs``).
 
-Edits during a check: if the URL or the extraction settings were changed
+Edits during a check: if the URL or the comparison settings (what is watched,
+the ignore rules) were changed
 while the page was being fetched, the result belongs to the old settings and
 is discarded (the run is recorded as failed with code ``url_changed``, a name
 kept from V1). If the monitor was deleted,
@@ -99,8 +101,9 @@ from app.services.content import EXTRACTOR_VERSIONS, PageContent
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
 from app.services.extraction_config import ExtractionConfig, accepts, needs_expression
-from app.services.extraction_errors import NO_MATCHES, ExtractionError
+from app.services.extraction_errors import ALL_CONTENT_IGNORED, NO_MATCHES, ExtractionError
 from app.services.extraction_runner import ExtractionRunner
+from app.services.ignore_rules import Rules, rules_from_json
 from app.services.notifications import ChangeNotice, NotificationError, TelegramNotifier
 from app.services.retry_policy import MAX_RETRIES, is_temporary, retry_delay_seconds
 from app.services.safe_fetcher import FetchError, FetchResult, SafeFetcher, Validators
@@ -110,6 +113,10 @@ logger = logging.getLogger(__name__)
 ERROR_URL_CHANGED = "url_changed"
 ERROR_INTERRUPTED = "interrupted"
 ERROR_INTERNAL = "internal_error"
+ALL_IGNORED_MESSAGE = (
+    "The ignore rules removed everything that is watched, so there is nothing to compare. "
+    "The last saved text is kept; check the rules."
+)
 # Messages waiting to be sent (Telegram slow or down). Beyond this, new ones are
 # skipped: a long queue would only deliver stale news, late.
 MAX_PENDING_NOTIFICATIONS = 20
@@ -142,6 +149,7 @@ class _Started:
     started_at: datetime
     attempt: int
     validators: Validators | None
+    rules: Rules = ()  # the settings version's ignore rules
 
 
 @dataclass(frozen=True)
@@ -307,9 +315,13 @@ class CheckRunner:
             )
             if fetched.not_modified:
                 return await self._finish_not_modified(started, fetched)
-            content = await self._extraction.run(fetched.body, fetched.charset, started.config)
+            content = await self._extraction.run(
+                fetched.body, fetched.charset, started.config, started.rules
+            )
             if needs_expression(started.config.mode) and content.match_count == 0:
                 raise ExtractionError(NO_MATCHES, _no_matches_message(started.config))
+            if started.rules and content.text and not content.comparison_text:
+                raise ExtractionError(ALL_CONTENT_IGNORED, ALL_IGNORED_MESSAGE)
             previous = await self._latest_observation(started)
             diff = None
             if (
@@ -402,6 +414,7 @@ class CheckRunner:
                 now,
                 attempt,
                 validators,
+                rules_from_json(version.ignore_rules),
             )
 
     async def _latest_observation(self, started: _Started) -> _Previous | None:
@@ -453,7 +466,7 @@ class CheckRunner:
                 run.status = CheckRunStatus.FAILED
                 run.error_code = ERROR_URL_CHANGED
                 run.error_message = (
-                    "The monitor's URL or extraction settings were changed during this "
+                    "The monitor's URL or comparison settings were changed during this "
                     "check; the result was discarded"
                 )
                 await session.commit()
@@ -562,6 +575,7 @@ async def _save_success(
         extraction_expression=started.config.expression,
         match_count=content.match_count,
         config_id=started.config_id,
+        ignored_counts=list(content.ignore_counts) if started.rules else None,
     )
     session.add(observation)
     await session.flush()  # assigns observation.id

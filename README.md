@@ -219,7 +219,9 @@ uv run python -m app.tools.fetch http://169.254.169.254/   # blocked: private ad
 ## Preview a page
 
 `POST /api/monitors/preview` with `{"url": "https://..."}` fetches the page safely and
-returns the text a monitor would track (nothing is saved). Try it in the interactive
+returns the text a monitor would track (nothing is saved). With `extraction_mode`,
+`extraction_expression` and `ignore_rules` it also shows what each rule removes and the
+text that would be compared (`comparison_text`, null when nothing is removed). Try it in the interactive
 API docs: http://127.0.0.1:3000/api/docs (development mode).
 
 ## How page text is extracted
@@ -306,6 +308,46 @@ for a page monitor, fails with `unsupported_content_type` and says which mode fi
 - JSONPath runs in the same time-limited worker as selectors, with the same match limit.
 - Only public JSON without login: ChangeJo sends no API keys, tokens or custom headers.
 
+## Ignore rules
+
+Some parts of a page change at every visit without meaning anything: a timestamp, a
+visitor counter, an ad. **Ignore rules** leave them out of the comparison. They are
+edited under **Edit → Ignore parts of what is watched** on a monitor's page (or sent
+as `ignore_rules` when creating or editing a monitor through the API).
+
+| Watching | Rule kinds | Examples |
+|---|---|---|
+| Whole page, CSS selector, XPath | CSS selector, XPath 1.0 (must select elements) | `.timestamp`, `#visitor-count`, `aside, .ad`, `//span[@class='date']` |
+| Whole JSON, JSONPath | JSONPath | `$.updated_at`, `$..request_id`, `$.items[*].views` |
+
+- **Select first, then ignore inside.** A rule only removes elements (or JSON values)
+  *inside* what is watched; a match elsewhere does nothing. An HTML rule removes the
+  whole element with everything in it. A JSON rule removes the value and keeps the
+  rest of its object or array; a rule matching a watched value itself removes it.
+- **The saved text is kept in full.** Each check saves the extracted text as before,
+  plus the *compared text* without the ignored parts; only the compared text decides
+  "changed" and appears in diffs. A saved version's page shows both, and how many
+  elements or values each rule removed at that check.
+- **A broad rule can hide real changes**, so rules are never added automatically,
+  every check records what each rule removed, and the preview (**Preview with these
+  rules**) shows the text that will be compared before you save. It warns when a rule
+  removes nothing (fine if what it is for comes and goes) and when the rules remove
+  everything.
+- **Rules removing everything** at a check: the check **fails** with
+  `all_content_ignored` and the last saved text is kept (an empty compared text would
+  hide every later change).
+- Validated when saving: at most 20 rules per monitor, each at most 1,000 characters,
+  no duplicates, valid syntax, and a kind that suits what is watched (CSS/XPath for
+  pages, JSONPath for JSON). To switch a monitor between page and JSON monitoring,
+  remove its rules first (or replace them in the same API request). A rule may match at
+  most `APP_EXTRACTION_MAX_MATCHES` parts (`too_many_matches`), and rules always run in
+  the time-limited extraction worker, even for the whole page.
+- Mixing CSS rules with an XPath selection (or XPath rules with the whole page or a
+  CSS selection) works on ordinary HTML. On the rare page that the two read
+  differently, the check fails with `extraction_failed` and says which kind to use.
+- Changing the rules creates a new settings version and **starts a new baseline**
+  (text compared under other rules is never compared with the new text).
+
 ## Fetch security (SSRF protection)
 
 The backend fetches user-supplied URLs, so it treats them as hostile:
@@ -341,7 +383,8 @@ Monitors are checked automatically (see "Scheduling" below);
    - different → **changed**: the new text and a change event with a diff are saved
      together (all or nothing).
 3. A failed fetch is recorded as a **failed** run with an error code. It never replaces
-   or deletes saved text. So is a selector that matches nothing (`no_matches`).
+   or deletes saved text. So is a selector that matches nothing (`no_matches`), and
+   ignore rules that remove everything (`all_content_ignored`).
 4. The next check is due one interval after this check started; after a temporary
    failure, a retry comes first (see "Retries").
 
@@ -349,16 +392,16 @@ Rules:
 
 - One check per monitor at a time (a second request gets `409 check_in_progress`).
   Paused monitors are not checked (`409 monitor_paused`).
-- Editing the URL or the extraction settings (`extraction_mode`,
-  `extraction_expression`) starts a new baseline: text read in a different way is never
-  compared. If either is edited *during* a check, that check's result is discarded
-  (`url_changed`). Each saved text records the settings it was read with. Deleting a monitor during a check saves
+- Editing the URL, the extraction settings (`extraction_mode`,
+  `extraction_expression`) or the ignore rules starts a new baseline: text read in a
+  different way is never compared. If any of them is edited *during* a check, that
+  check's result is discarded (`url_changed`). Each saved text records the settings it was read with. Deleting a monitor during a check saves
   nothing.
 - If the extraction rules change in a new version, the next check starts a new baseline
   rather than reporting a change that is not on the page.
 - Settings versions (V3): every monitor keeps a numbered history of its comparison
-  settings (version 1 when it is created, the next one at each extraction settings edit;
-  URL, name and interval edits keep the version). Each saved text records its settings
+  settings (version 1 when it is created, the next one at each edit of the extraction
+  settings or the ignore rules; URL, name and interval edits keep the version). Each saved text records its settings
   version and its comparison format (`text-1` for HTML, `json-1` for JSON), and only
   texts with the same ones are compared. A saved text can also record a *compared text*
   that differs from the extracted one (`comparison_text`; null means the extracted text
@@ -595,6 +638,7 @@ again. See [docs/v2-release-report.md](docs/v2-release-report.md).
 | **Port already in use** (8000 or 3000) | Another copy is still running. Close it, or find it with `netstat -ano \| findstr :8000` (Windows) and stop that process. |
 | Edited `.env` but nothing changed | The backend reads `.env` only when it starts: restart it. With Docker use `docker compose up -d` (`restart` keeps the old settings). |
 | A monitor keeps **failing** | Open its **Check history**: the error says why (timeout, HTTP error, not HTML, blocked address). Pages that need JavaScript or a login can't be monitored (see Known limitations). |
+| A monitor fails with **"The ignore rules removed everything"** (`all_content_ignored`) | A rule is broader than meant, or the page changed so that only ignored parts are left. Open **Edit**, use **Preview with these rules**, and narrow or remove the rule. |
 | A URL is **blocked** | Private, local and internal addresses are refused on purpose (see Fetch security). This can't be turned off. |
 | Telegram test: **"Unauthorized" (401)** | The bot token is wrong. Copy it again from @BotFather. |
 | Telegram test: **"Forbidden: the bot can't send messages to the bot" (403)** | The chat ID is the bot's own ID. Use `getUpdates` to find yours (see Telegram set-up). |

@@ -8,7 +8,8 @@ from the monitor's settings:
     CSS / XPath:      select_* -> parts joined by a blank line -> normalize_text -> ...
     JSON:             parse_json -> [select_json] -> canonical_json -> (bounded) -> text
 
-    then (V3):        text -> comparison_text (services/comparison.py) -> content_hash
+    then (V3):        the same, without what the ignore rules remove (services/ignore_rules.py)
+                      -> comparison_text (services/comparison.py) -> content_hash
 
 JSON text is not passed through ``normalize_text``: its strings are data, and
 canonical JSON is already free of formatting noise.
@@ -17,16 +18,27 @@ A selection that matches nothing gives empty text with ``match_count == 0``;
 the caller decides what that means (the preview shows it, a check fails).
 """
 
+from collections.abc import Iterable
 from dataclasses import dataclass
+from typing import Any
 
 from app.db.models import ExtractionMode
 from app.services.comparison import JSON_FORMAT, TEXT_FORMAT
 from app.services.extraction import EXTRACTOR_VERSION, extract_text
 from app.services.extraction_config import ExtractionConfig
+from app.services.extraction_errors import ExtractionError
 from app.services.fingerprint import content_hash
-from app.services.json_content import canonical_json, compile_jsonpath, parse_json, select_json
+from app.services.ignore_rules import Rules
+from app.services.json_content import (
+    Location,
+    canonical_json,
+    compile_jsonpath,
+    parse_json,
+    remove_json_matches,
+    select_json_nodes,
+)
 from app.services.normalization import normalize_text
-from app.services.selection import Selection, select_css, select_xpath
+from app.services.selection import Selection, select_css, select_xpath, whole_page
 
 # Per-mode extractor versions: bump one when that mode's rules change, so only
 # monitors of that mode start a new baseline.
@@ -62,6 +74,9 @@ class PageContent:
     encoding: str | None
     extractor_version: str
     match_count: int | None = None  # elements/values matched; None for whole page/JSON
+    # Per ignore rule: how many elements/values it removed inside the watched
+    # part (V3). Empty: no rules.
+    ignore_counts: tuple[int, ...] = ()
 
 
 def process_content(
@@ -71,107 +86,151 @@ def process_content(
     *,
     max_chars: int,
     max_matches: int = DEFAULT_MAX_MATCHES,
+    rules: Rules = (),
 ) -> PageContent:
     """CPU-bound. Use ``ExtractionRunner`` from async code: it runs the
-    expression modes in a worker process with a time limit.
+    expression modes and ignore rules in a worker process with a time limit.
 
     Never falls back to another mode: a mode this version can't process is an
     error, not the whole page. Raises ``ExtractionError`` for an invalid
-    expression or too many matches.
+    expression or rule, or too many matches. ``rules`` must suit the mode
+    (``ignore_rules.validate_rules``).
     """
     if config.mode == ExtractionMode.HTML_FULL_PAGE:
-        return process_html(body, charset, max_chars=max_chars)
+        if not rules:
+            return process_html(body, charset, max_chars=max_chars)
+        page = whole_page(body, charset, rules=rules, max_matches=max_matches)
+        return _from_selection(page, EXTRACTOR_VERSION, max_chars=max_chars, whole=True)
     if config.mode == ExtractionMode.HTML_CSS_SELECTOR and config.expression:
-        selection = select_css(body, charset, config.expression, max_matches=max_matches)
+        selection = select_css(
+            body, charset, config.expression, max_matches=max_matches, rules=rules
+        )
         return _from_selection(selection, CSS_EXTRACTOR_VERSION, max_chars=max_chars)
     if config.mode == ExtractionMode.HTML_XPATH and config.expression:
-        selection = select_xpath(body, charset, config.expression, max_matches=max_matches)
+        selection = select_xpath(
+            body, charset, config.expression, max_matches=max_matches, rules=rules
+        )
         return _from_selection(selection, XPATH_EXTRACTOR_VERSION, max_chars=max_chars)
     if config.mode == ExtractionMode.JSON_FULL:
-        text = canonical_json(parse_json(body))
-        return _json_content(text, JSON_EXTRACTOR_VERSION, None, max_chars=max_chars)
+        queries = _json_rules(rules)
+        document = parse_json(body)
+        return _json_content(
+            document,
+            [((), document)],
+            queries,
+            JSON_EXTRACTOR_VERSION,
+            None,
+            max_chars,
+            max_matches,
+        )
     if config.mode == ExtractionMode.JSON_PATH and config.expression:
         query = compile_jsonpath(config.expression)  # a bad expression is reported first
-        values = select_json(parse_json(body), query, max_matches=max_matches)
-        text = "\n\n".join(canonical_json(value) for value in values)
-        return _json_content(text, JSONPATH_EXTRACTOR_VERSION, len(values), max_chars=max_chars)
+        queries = _json_rules(rules)
+        document = parse_json(body)
+        nodes = select_json_nodes(document, query, max_matches=max_matches)
+        return _json_content(
+            document, nodes, queries, JSONPATH_EXTRACTOR_VERSION, len(nodes), max_chars, max_matches
+        )
     raise ValueError(f"Extraction mode {config.mode} is not implemented")
 
 
 def process_html(body: bytes, charset: str | None, *, max_chars: int) -> PageContent:
     """CPU-bound (HTML parsing): call via ``asyncio.to_thread`` from async code."""
     page = extract_text(body, charset)
-    return _bounded(
-        page.text,
-        title=page.title,
-        encoding=page.encoding,
-        extractor_version=EXTRACTOR_VERSION,
-        match_count=None,
-        max_chars=max_chars,
-    )
-
-
-def _from_selection(selection: Selection, extractor_version: str, *, max_chars: int) -> PageContent:
-    # Each part is normalized on its own first, so a blank line always separates
-    # two matches (normalizing the joined text keeps at most one blank line).
-    parts = (normalize_text(part) for part in selection.parts)
-    return _bounded(
-        "\n\n".join(part for part in parts if part),
-        title=selection.title,
-        encoding=selection.encoding,
-        extractor_version=extractor_version,
-        match_count=selection.match_count,
-        max_chars=max_chars,
-    )
-
-
-def _json_content(
-    text: str, extractor_version: str, match_count: int | None, *, max_chars: int
-) -> PageContent:
-    full_length = len(text)
-    truncated = full_length > max_chars
-    if truncated:
-        text = _truncate_at_line(text, max_chars)
+    text, truncated, full_length = _limit(normalize_text(page.text), max_chars)
     return PageContent(
         text=text,
         comparison_text=text,
-        comparison_format=JSON_FORMAT,
+        comparison_format=TEXT_FORMAT,
         content_hash=content_hash(text),
+        title=page.title,
+        truncated=truncated,
+        full_length=full_length,
+        encoding=page.encoding,
+        extractor_version=EXTRACTOR_VERSION,
+    )
+
+
+def _from_selection(
+    selection: Selection, extractor_version: str, *, max_chars: int, whole: bool = False
+) -> PageContent:
+    text, truncated, full_length = _limit(_joined(selection.parts), max_chars)
+    compared = text
+    if selection.compared_parts is not None:
+        compared, _, _ = _limit(_joined(selection.compared_parts), max_chars)
+    return PageContent(
+        text=text,
+        comparison_text=compared,
+        comparison_format=TEXT_FORMAT,
+        content_hash=content_hash(compared),
+        title=selection.title,
+        truncated=truncated,
+        full_length=full_length,
+        encoding=selection.encoding,
+        extractor_version=extractor_version,
+        match_count=None if whole else selection.match_count,
+        ignore_counts=selection.ignore_counts,
+    )
+
+
+def _joined(parts: list[str]) -> str:
+    # Each part is normalized on its own first, so a blank line always separates
+    # two matches (normalizing the joined text keeps at most one blank line).
+    # (The whole page is a single part: this is exactly normalize_text.)
+    normalized = (normalize_text(part) for part in parts)
+    return normalize_text("\n\n".join(part for part in normalized if part))
+
+
+def _json_rules(rules: Rules) -> list[Any]:
+    queries = []
+    for number, rule in enumerate(rules, start=1):
+        try:
+            queries.append(compile_jsonpath(rule.expression))
+        except ExtractionError as exc:
+            raise ExtractionError(exc.code, f"Ignore rule {number}: {exc.message}") from None
+    return queries
+
+
+def _json_content(
+    document: Any,
+    watched: list[tuple[Location, Any]],
+    rules: list[Any],
+    extractor_version: str,
+    match_count: int | None,
+    max_chars: int,
+    max_matches: int,
+) -> PageContent:
+    text, truncated, full_length = _limit(_json_text(v for _, v in watched), max_chars)
+    compared = text
+    counts: tuple[int, ...] = ()
+    if rules:
+        removal = remove_json_matches(document, watched, rules, max_matches=max_matches)
+        compared, _, _ = _limit(_json_text(removal.values), max_chars)
+        counts = removal.counts
+    return PageContent(
+        text=text,
+        comparison_text=compared,
+        comparison_format=JSON_FORMAT,
+        content_hash=content_hash(compared),
         title=None,
         truncated=truncated,
         full_length=full_length,
         encoding="utf-8",
         extractor_version=extractor_version,
         match_count=match_count,
+        ignore_counts=counts,
     )
 
 
-def _bounded(
-    raw_text: str,
-    *,
-    title: str | None,
-    encoding: str | None,
-    extractor_version: str,
-    match_count: int | None,
-    max_chars: int,
-) -> PageContent:
-    text = normalize_text(raw_text)
-    full_length = len(text)
-    truncated = full_length > max_chars
-    if truncated:
-        text = _truncate_at_line(text, max_chars)
-    return PageContent(
-        text=text,
-        comparison_text=text,
-        comparison_format=TEXT_FORMAT,
-        content_hash=content_hash(text),
-        title=title,
-        truncated=truncated,
-        full_length=full_length,
-        encoding=encoding,
-        extractor_version=extractor_version,
-        match_count=match_count,
-    )
+def _json_text(values: Iterable[Any]) -> str:
+    return "\n\n".join(canonical_json(value) for value in values)
+
+
+def _limit(text: str, max_chars: int) -> tuple[str, bool, int]:
+    """``text`` bounded to ``max_chars``, whether it was cut, and its full length."""
+    if len(text) <= max_chars:
+        return text, False, len(text)
+    return _truncate_at_line(text, max_chars), True, len(text)
 
 
 def _truncate_at_line(text: str, max_chars: int) -> str:

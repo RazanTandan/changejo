@@ -216,6 +216,10 @@ class Observation(Base):
             ondelete="CASCADE",
             name="fk_observations_comparison_config",
         ),
+        CheckConstraint(
+            f"ignored_counts IS NULL OR ({_json_of_type('ignored_counts', 'array')})",
+            name="ignored_counts_is_list",
+        ),
         *_extraction_constraints(),
         Index("ix_observations_latest", "monitor_id", "url_revision", "fetched_at"),
     )
@@ -258,6 +262,9 @@ class Observation(Base):
     # (``text-1``, ``json-1``: see services/comparison.py). Versions made by
     # different rules are never compared with each other.
     comparison_format: Mapped[str] = mapped_column(String(20))
+    # V3: for each ignore rule of its settings version (same order), how many
+    # elements/values it removed from this text. NULL: the version has no rules.
+    ignored_counts: Mapped[list[int] | None] = mapped_column(JSON(none_as_null=True))
 
     monitor: Mapped[Monitor] = relationship(back_populates="observations")
     config: Mapped[ComparisonConfig] = relationship(
