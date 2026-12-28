@@ -11,6 +11,9 @@ A check goes through these steps:
    - none yet (or the extraction rules or settings differ): ``baseline``;
    - same SHA-256 hash: ``unchanged``;
    - different hash: ``changed``, with a diff.
+   What is compared (and hashed, and diffed) is the comparison text (V3,
+   ``services/comparison.py``). Texts are only compared if they were made
+   with the same settings version, extractor version and comparison format.
 4. Save (one short write transaction, all or nothing): the run's outcome, a
    new Observation for a baseline/change, a ChangeEvent for a change, and the
    monitor's status and next check time.
@@ -83,12 +86,15 @@ from app.db.models import (
     ChangeEvent,
     CheckRun,
     CheckRunStatus,
+    ComparisonConfig,
     ExtractionMode,
     Monitor,
     MonitorStatus,
     Observation,
 )
 from app.db.session import begin_write
+from app.services.comparison import COMPARISON_FORMATS
+from app.services.comparison_configs import current_config
 from app.services.content import EXTRACTOR_VERSIONS, PageContent
 from app.services.diff import DiffResult, unified_text_diff
 from app.services.errors import NotFoundError, ServiceError
@@ -132,6 +138,7 @@ class _Started:
     url: str
     url_revision: int
     config: ExtractionConfig
+    config_id: int  # the settings version (comparison_configs row) in use
     started_at: datetime
     attempt: int
     validators: Validators | None
@@ -149,9 +156,23 @@ class _Failure:
 class _Previous:
     id: int
     content_hash: str
-    extracted_text: str
+    compared_text: str
     extractor_version: str | None
     config: ExtractionConfig
+    config_id: int
+    comparison_format: str
+
+    @classmethod
+    def of(cls, obs: Observation) -> _Previous:
+        return cls(
+            obs.id,
+            obs.content_hash,
+            obs.compared_text,
+            obs.extractor_version,
+            ExtractionConfig(obs.extraction_mode, obs.extraction_expression),
+            obs.config_id,
+            obs.comparison_format,
+        )
 
 
 class CheckRunner:
@@ -293,12 +314,12 @@ class CheckRunner:
             diff = None
             if (
                 previous is not None
-                and _comparable(previous, content, started.config)
+                and _comparable(previous, content, started)
                 and previous.content_hash != content.content_hash
             ):
                 # Diffing is CPU work on up to two large texts: off the event loop.
                 diff = await asyncio.to_thread(
-                    unified_text_diff, previous.extracted_text, content.text
+                    unified_text_diff, previous.compared_text, content.comparison_text
                 )
         except FetchError as exc:
             return await self._finish(
@@ -334,7 +355,7 @@ class CheckRunner:
     async def _finish_not_modified(self, started: _Started, fetched: FetchResult) -> CheckRun:
         """304: the website confirms the last saved text is still current."""
         previous = await self._latest_observation(started)
-        if previous is None or not _validators_apply(previous, started.config):
+        if previous is None or not _validators_apply(previous, started.config, started.config_id):
             # Validators are only sent when they apply (see _start), so only an
             # edit racing this check gets here. Its new settings need a full fetch.
             return await self._finish(
@@ -367,8 +388,9 @@ class CheckRunner:
             )
             session.add(run)
             monitor.last_attempt_at = now
-            config = ExtractionConfig(monitor.extraction_mode, monitor.extraction_expression)
-            validators = await _usable_validators(session, monitor, config)
+            version = await current_config(session, monitor, now)
+            config = ExtractionConfig(version.extraction_mode, version.extraction_expression)
+            validators = await _usable_validators(session, monitor, config, version)
             await session.commit()
             return _Started(
                 run.id,
@@ -376,6 +398,7 @@ class CheckRunner:
                 monitor.url,
                 monitor.url_revision,
                 config,
+                version.id,
                 now,
                 attempt,
                 validators,
@@ -392,15 +415,7 @@ class CheckRunner:
                 .order_by(Observation.fetched_at.desc(), Observation.id.desc())
                 .limit(1)
             )
-            if obs is None:
-                return None
-            return _Previous(
-                obs.id,
-                obs.content_hash,
-                obs.extracted_text,
-                obs.extractor_version,
-                ExtractionConfig(obs.extraction_mode, obs.extraction_expression),
-            )
+            return None if obs is None else _Previous.of(obs)
 
     async def _finish(
         self,
@@ -518,7 +533,7 @@ async def _save_success(
     monitor.last_error = None
     _set_validators(monitor, fetched)
 
-    comparable = previous is not None and _comparable(previous, content, started.config)
+    comparable = previous is not None and _comparable(previous, content, started)
     if previous is not None and comparable and previous.content_hash == content.content_hash:
         run.status = CheckRunStatus.UNCHANGED
         run.observation_id = previous.id
@@ -534,6 +549,11 @@ async def _save_success(
         http_status_code=fetched.status_code,
         content_type=fetched.content_type,
         extracted_text=content.text,
+        # Stored only when it differs (NULL: the extracted text was compared).
+        comparison_text=(
+            None if content.comparison_text == content.text else content.comparison_text
+        ),
+        comparison_format=content.comparison_format,
         text_truncated=content.truncated,
         content_hash=content.content_hash,
         response_bytes=fetched.response_bytes,
@@ -541,6 +561,7 @@ async def _save_success(
         extraction_mode=started.config.mode,
         extraction_expression=started.config.expression,
         match_count=content.match_count,
+        config_id=started.config_id,
     )
     session.add(observation)
     await session.flush()  # assigns observation.id
@@ -598,7 +619,7 @@ def _set_validators(monitor: Monitor, fetched: FetchResult | None) -> None:
 
 
 async def _usable_validators(
-    session: AsyncSession, monitor: Monitor, config: ExtractionConfig
+    session: AsyncSession, monitor: Monitor, config: ExtractionConfig, version: ComparisonConfig
 ) -> Validators | None:
     """The stored validators, if a 304 may stand for the last saved text."""
     if monitor.http_validators_url is None or (
@@ -614,25 +635,19 @@ async def _usable_validators(
         .order_by(Observation.fetched_at.desc(), Observation.id.desc())
         .limit(1)
     )
-    if latest is None:
-        return None
-    previous = _Previous(
-        latest.id,
-        latest.content_hash,
-        latest.extracted_text,
-        latest.extractor_version,
-        ExtractionConfig(latest.extraction_mode, latest.extraction_expression),
-    )
-    if not _validators_apply(previous, config):
+    if latest is None or not _validators_apply(_Previous.of(latest), config, version.id):
         return None
     return Validators(monitor.http_validators_url, monitor.http_etag, monitor.http_last_modified)
 
 
-def _validators_apply(previous: _Previous, config: ExtractionConfig) -> bool:
+def _validators_apply(previous: _Previous, config: ExtractionConfig, config_id: int) -> bool:
     """A 304 means "same response as before": that stands for the last saved
     text only if the text was made by today's rules from the same settings."""
-    return previous.config == config and previous.extractor_version == EXTRACTOR_VERSIONS.get(
-        config.mode
+    return (
+        previous.config_id == config_id
+        and previous.config == config
+        and previous.extractor_version == EXTRACTOR_VERSIONS.get(config.mode)
+        and previous.comparison_format == COMPARISON_FORMATS.get(config.mode)
     )
 
 
@@ -649,11 +664,16 @@ def _no_matches_message(config: ExtractionConfig) -> str:
     )
 
 
-def _comparable(previous: _Previous, content: PageContent, config: ExtractionConfig) -> bool:
-    """Only text made by the same rules from the same part of the response is
-    compared. (A settings edit also increments ``url_revision``; this check is
-    a second line of defence.)"""
-    return previous.extractor_version == content.extractor_version and previous.config == config
+def _comparable(previous: _Previous, content: PageContent, started: _Started) -> bool:
+    """Only text made by the same rules from the same part of the response,
+    with the same settings version, is compared. (A settings edit also
+    increments ``url_revision``; this check is a second line of defence.)"""
+    return (
+        previous.config_id == started.config_id
+        and previous.config == started.config
+        and previous.extractor_version == content.extractor_version
+        and previous.comparison_format == content.comparison_format
+    )
 
 
 def _bounded(message: str) -> str:

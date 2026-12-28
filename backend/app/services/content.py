@@ -4,9 +4,11 @@ The single pipeline used by both the preview and scheduled checks, so a page
 is always processed the same way. ``process_content`` chooses the extraction
 from the monitor's settings:
 
-    whole page (V1):  extract_text -> normalize_text -> (bounded length) -> content_hash
+    whole page (V1):  extract_text -> normalize_text -> (bounded length) -> text
     CSS / XPath:      select_* -> parts joined by a blank line -> normalize_text -> ...
-    JSON:             parse_json -> [select_json] -> canonical_json -> (bounded) -> ...
+    JSON:             parse_json -> [select_json] -> canonical_json -> (bounded) -> text
+
+    then (V3):        text -> comparison_text (services/comparison.py) -> content_hash
 
 JSON text is not passed through ``normalize_text``: its strings are data, and
 canonical JSON is already free of formatting noise.
@@ -18,6 +20,7 @@ the caller decides what that means (the preview shows it, a check fails).
 from dataclasses import dataclass
 
 from app.db.models import ExtractionMode
+from app.services.comparison import JSON_FORMAT, TEXT_FORMAT
 from app.services.extraction import EXTRACTOR_VERSION, extract_text
 from app.services.extraction_config import ExtractionConfig
 from app.services.fingerprint import content_hash
@@ -47,8 +50,12 @@ EXTRACTOR_VERSIONS: dict[ExtractionMode, str] = {
 
 @dataclass(frozen=True)
 class PageContent:
-    text: str  # normalized, possibly truncated to the configured limit
-    content_hash: str  # SHA-256 of ``text``
+    text: str  # extracted: normalized, possibly truncated to the configured limit
+    # What is compared: the same as ``text`` until V3 adds ignore rules and
+    # comparison options. ``content_hash`` is its SHA-256.
+    comparison_text: str
+    comparison_format: str  # see services/comparison.py
+    content_hash: str
     title: str | None
     truncated: bool  # True if the page had more text than the limit
     full_length: int  # length of the normalized text before truncation
@@ -127,6 +134,8 @@ def _json_content(
         text = _truncate_at_line(text, max_chars)
     return PageContent(
         text=text,
+        comparison_text=text,
+        comparison_format=JSON_FORMAT,
         content_hash=content_hash(text),
         title=None,
         truncated=truncated,
@@ -153,6 +162,8 @@ def _bounded(
         text = _truncate_at_line(text, max_chars)
     return PageContent(
         text=text,
+        comparison_text=text,
+        comparison_format=TEXT_FORMAT,
         content_hash=content_hash(text),
         title=title,
         truncated=truncated,

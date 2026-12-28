@@ -15,7 +15,7 @@ from sqlalchemy.engine import Connection
 from app.core.config import get_settings
 from app.db import models  # noqa: F401  (registers tables on Base.metadata)
 from app.db.base import Base
-from app.db.migrate import render_item
+from app.db.migrate import begin_migration, render_item
 from app.db.session import create_engine
 
 config = context.config
@@ -41,6 +41,7 @@ async def run_with_new_engine() -> None:
         # Off during migrations: SQLite table rebuilds drop the old table, and
         # with enforcement on that could cascade-delete child rows.
         await connection.exec_driver_sql("PRAGMA foreign_keys=OFF")
+        await begin_migration(connection)  # all or nothing
         await connection.run_sync(do_run_migrations)
         await connection.commit()
     await engine.dispose()

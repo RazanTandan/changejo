@@ -79,10 +79,17 @@ class ObservationSummary(BaseModel):
     extraction_mode: ExtractionMode
     extraction_expression: str | None
     match_count: int | None
+    # V3: the monitor's settings version (1, 2, 3...) that produced this text,
+    # and the rules that made the compared text (``text-1``, ``json-1``).
+    settings_version: int
+    comparison_format: str
 
 
 class ObservationOut(ObservationSummary):
     extracted_text: str
+    # What was compared, when it differs from ``extracted_text`` (V3 ignore
+    # rules and options); null: the extracted text itself was compared.
+    comparison_text: str | None
 
 
 class ChangeSummary(BaseModel):

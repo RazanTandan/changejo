@@ -628,7 +628,7 @@ async def test_late_interruption_does_not_overwrite_a_saved_result(
     run = await check(client, monitor["id"])
     runner: CheckRunner = app.state.check_runner
     started = checks_module._Started(
-        run["id"], monitor["id"], monitor["url"], 1, FULL_PAGE, ts(run["started_at"]), 1, None
+        run["id"], monitor["id"], monitor["url"], 1, FULL_PAGE, 1, ts(run["started_at"]), 1, None
     )
     await runner._record_interrupted(started)
 

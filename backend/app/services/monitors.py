@@ -20,6 +20,10 @@ Scheduling policy (``next_check_at`` is the persisted source of truth):
 Extraction settings (``services/extraction_config.py``): the mode defaults to
 the whole page. Changing the mode to one that needs an expression requires the
 expression in the same request; changing to the whole page clears it.
+
+Settings versions (V3, ``services/comparison_configs.py``): creating a monitor
+records version 1 of its comparison settings; each extraction settings edit
+records the next version.
 """
 
 from datetime import datetime, timedelta
@@ -31,6 +35,7 @@ from app.core.config import Settings
 from app.db.base import utcnow
 from app.db.models import ExtractionMode, Monitor, MonitorStatus
 from app.db.session import begin_write
+from app.services.comparison_configs import add_config_version
 from app.services.errors import NotFoundError, ValidationFailedError
 from app.services.extraction_config import (
     ExtractionConfig,
@@ -103,6 +108,8 @@ async def create_monitor(
         last_status=MonitorStatus.PENDING,
     )
     session.add(monitor)
+    await session.flush()  # assigns monitor.id
+    await add_config_version(session, monitor, now)
     await session.commit()
     return monitor
 
@@ -140,6 +147,7 @@ async def update_monitor(
     if config_changed:
         monitor.extraction_mode = config.mode
         monitor.extraction_expression = config.expression
+        await add_config_version(session, monitor, now)
     new_baseline = url_changed or config_changed
     if new_baseline:
         _start_new_baseline(monitor, now)

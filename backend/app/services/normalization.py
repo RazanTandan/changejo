@@ -17,6 +17,11 @@ Steps, in order:
 6. At most one blank line in a row; leading/trailing blank lines removed.
 
 ``normalize_text`` is idempotent: normalizing twice gives the same result.
+
+These rules are the **standard normalization, version ``text-1``** (V3). Saved
+versions record the version their text was made with, so the rules must never
+change in place: a change of rules means a new version (``text-2``), and texts
+of different versions are never compared with each other.
 """
 
 import re

@@ -39,12 +39,18 @@ def observation_summary(observation: Observation, text_length: int) -> Observati
         extraction_mode=observation.extraction_mode,
         extraction_expression=observation.extraction_expression,
         match_count=observation.match_count,
+        settings_version=observation.config.version,
+        comparison_format=observation.comparison_format,
     )
 
 
 def observation_out(observation: Observation) -> ObservationOut:
     summary = observation_summary(observation, len(observation.extracted_text))
-    return ObservationOut(**summary.model_dump(), extracted_text=observation.extracted_text)
+    return ObservationOut(
+        **summary.model_dump(),
+        extracted_text=observation.extracted_text,
+        comparison_text=observation.comparison_text,
+    )
 
 
 @router.get("/observations/{observation_id}", response_model=ObservationOut)

@@ -1,6 +1,7 @@
 # ChangeJo V3 — audit and design (V3 milestone 0)
 
-Status: **proposal, waiting for founder approval.** No code has been changed for V3.
+Status: **approved by the founder on 28 Dec 2026** (all 8 decisions in section 6).
+V3-1 is built; where it differs from this proposal, section 3.10 says so and why.
 Date: 28 Dec 2026. Audited code: commit `6060d8c` (V2 complete, see
 [v2-release-report.md](v2-release-report.md)).
 
@@ -46,7 +47,7 @@ extracted and what was compared.
 Nothing in V3 exists yet, so there is nothing to duplicate. The V1/V2 normalization
 already *is* the roadmap's conservative default, which keeps the upgrade simple: for
 monitors without rules, V3's comparison text is the same text as today, so **no
-monitor needs a new baseline at upgrade** (section 3.6).
+monitor needs a new baseline at upgrade** (section 3.8).
 
 ### Measured facts that shape the design
 
@@ -245,6 +246,36 @@ comparing without a new baseline. Tested on copies of the founder's real databas
   "change" to explain; it can be added later without schema changes to history.
 - **Manual baseline reset**: proposed to skip. A check always compares with the
   latest version, so a reset adds little; settings changes already start baselines.
+
+### 3.10 As built in V3-1 (differences from 3.5 and 3.8)
+
+- **No `monitors.config_id`.** A monitor's current settings version is its newest
+  one (highest `version`), so there is no circular reference between `monitors` and
+  `comparison_configs` and nothing to keep in step. The monitor's own
+  `extraction_mode`/`extraction_expression` stay (V2 API) and always equal the newest
+  version's; if they ever don't (a bug or a hand-edited database), the next check
+  records a new version and starts a baseline instead of comparing with the wrong
+  settings.
+- **`comparison_format` is stored on each observation**, not on the settings row. It
+  names code rules, which can change while settings rows are immutable. Two versions
+  are compared only if they have the same `config_id`, `url_revision`,
+  `extractor_version` and `comparison_format`; a 304 stands for the last text only
+  under the same conditions.
+- **`normalization` is `{}`** (no options) rather than `{"profile": "text-1", ...}`:
+  the standard rules are not a setting, and their version is part of the comparison
+  format (`text-1` for HTML = standard normalization `text-1` and nothing else;
+  `json-1` for JSON = canonical JSON). Options added in V3-3 appear as keys.
+- **Migration**: one settings version per *period* of unchanged extraction settings,
+  in check order (whole page → CSS → whole page gives versions 1, 2, 3), rather than
+  per distinct settings, so the numbering is the real settings history and matches
+  how new edits are numbered.
+- **Upgrades are now all or nothing** (found while testing this migration): Python's
+  sqlite3 committed every schema statement at once, so a migration failing halfway
+  left a half-upgraded database that neither version could start on. Migrations now
+  run in one explicit transaction (`app/db/migrate.py`); a failure leaves the database
+  exactly as it was (`test_a_failed_upgrade_changes_nothing`).
+- `ignored_count` (observations) comes with the ignore rules in V3-2; the
+  `change_events` columns with the diffs in V3-4.
 
 ## 4. Milestones (as in the roadmap)
 

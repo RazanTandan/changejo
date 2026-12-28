@@ -10,7 +10,7 @@ from sqlalchemy.exc import IntegrityError, StatementError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.db.migrate import run_migrations
-from app.db.models import ChangeEvent, Monitor, Observation
+from app.db.models import ChangeEvent, ComparisonConfig, ExtractionMode, Monitor, Observation
 from app.db.session import begin_write, create_engine, create_sessionmaker
 
 
@@ -40,9 +40,17 @@ def _monitor() -> Monitor:
     )
 
 
-def _observation(monitor_id: int, text_value: str = "t") -> Observation:
+def _config(monitor_id: int, version: int = 1) -> ComparisonConfig:
+    return ComparisonConfig(
+        monitor_id=monitor_id, version=version, extraction_mode=ExtractionMode.HTML_FULL_PAGE
+    )
+
+
+def _observation(monitor_id: int, config_id: int, text_value: str = "t") -> Observation:
     return Observation(
         monitor_id=monitor_id,
+        config_id=config_id,
+        comparison_format="text-1",
         url_revision=1,
         fetched_at=datetime.now(UTC),
         requested_url="https://example.com/",
@@ -90,7 +98,10 @@ async def test_change_event_cannot_link_observations_from_different_monitors(
     a, b = _monitor(), _monitor()
     db_session.add_all([a, b])
     await db_session.flush()
-    obs_a, obs_b = _observation(a.id), _observation(b.id)
+    config_a, config_b = _config(a.id), _config(b.id)
+    db_session.add_all([config_a, config_b])
+    await db_session.flush()
+    obs_a, obs_b = _observation(a.id, config_a.id), _observation(b.id, config_b.id)
     db_session.add_all([obs_a, obs_b])
     await db_session.flush()
 
@@ -102,6 +113,71 @@ async def test_change_event_cannot_link_observations_from_different_monitors(
             diff_text="",
         )
     )
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+
+
+async def test_observation_cannot_use_another_monitors_settings_version(
+    db_session: AsyncSession,
+) -> None:
+    a, b = _monitor(), _monitor()
+    db_session.add_all([a, b])
+    await db_session.flush()
+    config_b = _config(b.id)
+    db_session.add(config_b)
+    await db_session.flush()
+    db_session.add(_observation(a.id, config_b.id))
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        {"version": 0},
+        {"ignore_rules": {"kind": "css"}},  # not a list
+        {"normalization": []},  # not an object
+        {"extraction_expression": "main"},  # whole page with an expression
+        {"extraction_mode": "html_xpath"},  # XPath without an expression
+    ],
+)
+async def test_database_refuses_invalid_settings_versions(
+    db_session: AsyncSession, values: dict[str, object]
+) -> None:
+    monitor = _monitor()
+    db_session.add(monitor)
+    await db_session.flush()
+    config = _config(monitor.id)
+    for name, value in values.items():
+        setattr(config, name, value)
+    db_session.add(config)
+    with pytest.raises(IntegrityError):
+        await db_session.commit()
+
+
+@pytest.mark.parametrize("column", ["ignore_rules", "normalization"])
+async def test_database_refuses_settings_that_are_not_json(
+    db_session: AsyncSession, column: str
+) -> None:
+    monitor = _monitor()
+    db_session.add(monitor)
+    await db_session.flush()
+    db_session.add(_config(monitor.id))
+    await db_session.flush()
+    with pytest.raises(IntegrityError):
+        # The column name comes from the fixed parametrize list above.
+        await db_session.execute(text(f"UPDATE comparison_configs SET {column} = 'not json'"))  # noqa: S608
+
+
+async def test_a_settings_version_number_is_used_once_per_monitor(
+    db_session: AsyncSession,
+) -> None:
+    a, b = _monitor(), _monitor()
+    db_session.add_all([a, b])
+    await db_session.flush()
+    db_session.add_all([_config(a.id), _config(b.id)])  # each monitor has its own "1"
+    await db_session.flush()
+    db_session.add(_config(a.id))
     with pytest.raises(IntegrityError):
         await db_session.commit()
 
@@ -149,6 +225,45 @@ async def test_foreign_keys_are_off_during_migration_and_on_afterwards(
     await engine.dispose()
     assert seen["during"] == 0
     assert after == 1
+
+
+async def test_a_failed_upgrade_changes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Migrations are all or nothing: one failing late leaves the database as
+    it was (not half-upgraded), so the same version can retry or restore."""
+    from alembic import command
+
+    from app.db import migrate
+
+    path = tmp_path / "old.db"
+    engine = create_engine(path)
+    v2 = "2fed9d6af79e"
+    async with engine.connect() as conn:
+        await conn.run_sync(lambda c: command.upgrade(migrate._alembic_config(c), v2))
+        await conn.commit()
+
+    original = migrate._upgrade
+
+    def fails_at_the_end(connection: object) -> None:
+        original(connection)  # type: ignore[arg-type]  # every migration ran...
+        raise RuntimeError("disk full")  # ...and then something failed
+
+    monkeypatch.setattr(migrate, "_upgrade", fails_at_the_end)
+    with pytest.raises(RuntimeError, match="disk full"):
+        await run_migrations(engine)
+    async with engine.connect() as conn:
+        revision = (await conn.exec_driver_sql("SELECT version_num FROM alembic_version")).scalar()
+        tables = await conn.run_sync(lambda c: inspect(c).get_table_names())
+    assert revision == v2
+    assert "comparison_configs" not in tables  # created, then undone
+
+    monkeypatch.setattr(migrate, "_upgrade", original)
+    await run_migrations(engine)  # and the upgrade can simply run again
+    async with engine.connect() as conn:
+        tables = await conn.run_sync(lambda c: inspect(c).get_table_names())
+    await engine.dispose()
+    assert "comparison_configs" in tables
 
 
 @pytest.mark.parametrize("use_begin_write", [True, False])

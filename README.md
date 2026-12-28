@@ -233,7 +233,9 @@ API docs: http://127.0.0.1:3000/api/docs (development mode).
   elements (links, bold text) stay within their line; table cells are joined with ` | `.
 - Normalization only removes formatting noise (line endings, Unicode forms, non-breaking
   and repeated spaces, invisible characters, extra blank lines). Words, numbers, dates,
-  and line order are never changed.
+  and line order are never changed. These rules are the standard normalization,
+  version `text-1`; they never change in place (new rules would be a new version, and
+  texts of different versions are never compared).
 - The fingerprint is SHA-256 of the normalized text; diffs are standard unified diffs.
   Diff work is bounded: if a change spans more than 5,000 lines, the changed block is
   shown as replaced as a whole (still correct, less precise) instead of being compared
@@ -354,6 +356,13 @@ Rules:
   nothing.
 - If the extraction rules change in a new version, the next check starts a new baseline
   rather than reporting a change that is not on the page.
+- Settings versions (V3): every monitor keeps a numbered history of its comparison
+  settings (version 1 when it is created, the next one at each extraction settings edit;
+  URL, name and interval edits keep the version). Each saved text records its settings
+  version and its comparison format (`text-1` for HTML, `json-1` for JSON), and only
+  texts with the same ones are compared. A saved text can also record a *compared text*
+  that differs from the extracted one (`comparison_text`; null means the extracted text
+  itself was compared, which is the case for everything saved before V3).
 - Checks interrupted by a crash are marked failed (`interrupted`) at the next startup.
 
 History: `GET /api/monitors/{id}/checks`, `/observations`, `/changes` (newest first;
@@ -525,7 +534,9 @@ New versions keep all monitors and history: at startup the backend adds what the
 version needs to the database ("migrations"); nothing existing is changed or removed.
 Existing monitors keep watching what they watched, and their next check compares with
 their last saved version (no new baseline, no change reported just for upgrading).
-**Always make a backup first**: it is the only way back to the older version.
+An upgrade is all or nothing: if a migration fails, the database is left exactly as it
+was (since V3; the error is in the backend log). **Always make a backup first**: it is
+the only way back to the older version.
 
 **With Docker** (PowerShell shown, Bash is the same), from the project folder:
 

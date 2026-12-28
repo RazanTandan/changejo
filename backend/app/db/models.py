@@ -2,8 +2,10 @@
 
 Relationships (all owned by a Monitor; deleting a Monitor deletes its history):
 
+    Monitor 1──* ComparisonConfig  one row per version of the comparison settings (V3)
     Monitor 1──* CheckRun        one row per check attempt (success or failure)
     Monitor 1──* Observation     one row per *successful* fetch that produced new text
+    ComparisonConfig 1──* Observation  the settings version that produced the text
     Monitor 1──* ChangeEvent     links the previous and current Observation when text changed
     CheckRun *──1 Observation    the observation a run created (baseline/changed) or
                                  confirmed (unchanged); NULL for failed runs
@@ -16,6 +18,7 @@ import enum
 from datetime import datetime
 
 from sqlalchemy import (
+    JSON,
     Boolean,
     CheckConstraint,
     ForeignKey,
@@ -137,6 +140,9 @@ class Monitor(Base):
     http_last_modified: Mapped[str | None] = mapped_column(String(VALIDATOR_MAX_LENGTH))
     http_validators_url: Mapped[str | None] = mapped_column(String(URL_MAX_LENGTH))
 
+    comparison_configs: Mapped[list[ComparisonConfig]] = relationship(
+        back_populates="monitor", cascade="all, delete-orphan", passive_deletes=True
+    )
     check_runs: Mapped[list[CheckRun]] = relationship(
         back_populates="monitor", cascade="all, delete-orphan", passive_deletes=True
     )
@@ -148,12 +154,68 @@ class Monitor(Base):
     )
 
 
+def _json_of_type(column: str, json_type: str) -> str:
+    # CASE, not AND: SQLite doesn't promise to skip json_type() on invalid JSON
+    # (where it raises an error instead of failing the check).
+    return f"CASE WHEN json_valid({column}) THEN json_type({column}) = '{json_type}' ELSE 0 END"
+
+
+class ComparisonConfig(Base):
+    """One version of a monitor's comparison settings (V3): what is watched and
+    how it is compared. Rows are never changed: editing the settings adds the
+    next version, so every saved text keeps pointing to the exact settings
+    that produced it (see services/comparison_configs.py).
+
+    The newest version is the monitor's current one. Its extraction settings
+    are the same as the monitor's own ``extraction_mode``/``extraction_expression``
+    (kept there for the V2 API).
+    """
+
+    __tablename__ = "comparison_configs"
+    __table_args__ = (
+        UniqueConstraint("monitor_id", "version"),
+        # Lets observations reference (monitor_id, id): a version can only be
+        # used by its own monitor's observations.
+        UniqueConstraint("monitor_id", "id"),
+        CheckConstraint("version >= 1", name="version_positive"),
+        CheckConstraint(_json_of_type("ignore_rules", "array"), name="ignore_rules_is_list"),
+        CheckConstraint(_json_of_type("normalization", "object"), name="normalization_is_object"),
+        *_extraction_constraints(),
+    )
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True)
+    monitor_id: Mapped[int] = mapped_column(ForeignKey("monitors.id", ondelete="CASCADE"))
+    version: Mapped[int] = mapped_column(Integer)  # 1, 2, 3... per monitor
+    extraction_mode: Mapped[ExtractionMode] = mapped_column(String(30))
+    extraction_expression: Mapped[str | None] = mapped_column(String(EXPRESSION_MAX_LENGTH))
+    # Parts of the watched content left out of the comparison (V3 milestone 2);
+    # empty: nothing is ignored.
+    ignore_rules: Mapped[list[dict[str, str]]] = mapped_column(
+        JSON, default=list, server_default="[]"
+    )
+    # Optional comparison options on top of the standard normalization (V3
+    # milestone 3); empty: none, the text is compared as extracted.
+    normalization: Mapped[dict[str, object]] = mapped_column(
+        JSON, default=dict, server_default="{}"
+    )
+    # When these settings started being used.
+    created_at: Mapped[datetime] = mapped_column(UTCDateTime, default=utcnow)
+
+    monitor: Mapped[Monitor] = relationship(back_populates="comparison_configs")
+
+
 class Observation(Base):
     __tablename__ = "observations"
     __table_args__ = (
         # Lets change_events reference (monitor_id, id) so both observations in
         # a change are guaranteed by the database to belong to the same monitor.
         UniqueConstraint("monitor_id", "id"),
+        ForeignKeyConstraint(
+            ["monitor_id", "config_id"],
+            ["comparison_configs.monitor_id", "comparison_configs.id"],
+            ondelete="CASCADE",
+            name="fk_observations_comparison_config",
+        ),
         *_extraction_constraints(),
         Index("ix_observations_latest", "monitor_id", "url_revision", "fetched_at"),
     )
@@ -184,8 +246,31 @@ class Observation(Base):
     extraction_expression: Mapped[str | None] = mapped_column(String(EXPRESSION_MAX_LENGTH))
     # Elements/values the expression matched; NULL for full-page/full-JSON modes.
     match_count: Mapped[int | None] = mapped_column(Integer)
+    # V3: the settings version that produced this text (its mode and
+    # expression are the snapshot above).
+    config_id: Mapped[int] = mapped_column(Integer)
+    # V3: what was compared, when it differs from ``extracted_text`` (for
+    # example after ignore rules). NULL: the extracted text itself was
+    # compared, as for every V1/V2 version. ``content_hash`` is the hash of
+    # the compared text.
+    comparison_text: Mapped[str | None] = mapped_column(Text)
+    # V3: the rules that turned the extracted text into the compared text
+    # (``text-1``, ``json-1``: see services/comparison.py). Versions made by
+    # different rules are never compared with each other.
+    comparison_format: Mapped[str] = mapped_column(String(20))
 
     monitor: Mapped[Monitor] = relationship(back_populates="observations")
+    config: Mapped[ComparisonConfig] = relationship(
+        foreign_keys=[config_id],
+        primaryjoin="Observation.config_id == ComparisonConfig.id",
+        viewonly=True,
+        lazy="joined",
+    )
+
+    @property
+    def compared_text(self) -> str:
+        """The text that was compared (and hashed) for this version."""
+        return self.extracted_text if self.comparison_text is None else self.comparison_text
 
 
 class CheckRun(Base):

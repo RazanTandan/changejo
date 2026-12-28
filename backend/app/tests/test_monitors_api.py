@@ -5,7 +5,15 @@ from httpx import AsyncClient
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.db.models import ChangeEvent, CheckRun, CheckRunStatus, Monitor, Observation
+from app.db.models import (
+    ChangeEvent,
+    CheckRun,
+    CheckRunStatus,
+    ComparisonConfig,
+    Monitor,
+    Observation,
+)
+from app.services.comparison_configs import latest_config
 
 
 async def create(client: AsyncClient, **overrides: Any) -> dict[str, Any]:
@@ -288,8 +296,12 @@ async def test_editing_paused_monitor_keeps_it_unscheduled(client: AsyncClient) 
 
 async def _add_history(session: AsyncSession, monitor_id: int) -> None:
     now = datetime.now(UTC)
+    config = await latest_config(session, monitor_id)
+    assert config is not None
     first = Observation(
         monitor_id=monitor_id,
+        config_id=config.id,
+        comparison_format="text-1",
         url_revision=1,
         fetched_at=now,
         requested_url="https://example.com/",
@@ -300,6 +312,8 @@ async def _add_history(session: AsyncSession, monitor_id: int) -> None:
     )
     second = Observation(
         monitor_id=monitor_id,
+        config_id=config.id,
+        comparison_format="text-1",
         url_revision=1,
         fetched_at=now,
         requested_url="https://example.com/",
@@ -353,9 +367,10 @@ async def test_delete_removes_monitor_and_all_history(
 
     db_session.expire_all()
     assert (await client.get(f"/api/monitors/{doomed}")).status_code == 404
-    for model in (CheckRun, Observation, ChangeEvent):
+    for model in (ComparisonConfig, CheckRun, Observation, ChangeEvent):
         assert await _count(db_session, model, doomed) == 0, model.__name__
     # The other monitor's history is untouched.
+    assert await _count(db_session, ComparisonConfig, kept) == 1
     assert await _count(db_session, CheckRun, kept) == 3
     assert await _count(db_session, Observation, kept) == 2
     assert await _count(db_session, ChangeEvent, kept) == 1

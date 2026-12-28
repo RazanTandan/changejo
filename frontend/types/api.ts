@@ -151,10 +151,17 @@ export interface ObservationSummary {
   extraction_mode: ExtractionMode;
   extraction_expression: string | null;
   match_count: number | null;
+  // V3: the monitor's settings version that produced this text, and the
+  // rules that made the compared text ("text-1", "json-1").
+  settings_version: number;
+  comparison_format: string;
 }
 
 export interface Observation extends ObservationSummary {
   extracted_text: string;
+  // What was compared, when it differs from extracted_text; null: the
+  // extracted text itself was compared. Untrusted: display as plain text.
+  comparison_text: string | null;
 }
 
 export interface ChangeSummary {
