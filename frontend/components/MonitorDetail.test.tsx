@@ -249,7 +249,19 @@ describe("MonitorDetail: retries and conditional requests", () => {
     render(<MonitorDetail id="1" />);
     expect(await screen.findByText("Next retry")).toBeTruthy();
     expect(await screen.findByText(/retry 1 of 2 after a temporary failure/)).toBeTruthy();
+    expect(screen.getByText(/This looks temporary, so it is retried automatically/)).toBeTruthy();
     expect(screen.queryByText("Next check")).toBeNull();
+  });
+
+  it("does not promise a retry after a permanent failure", async () => {
+    routes({
+      "GET /monitors/1": () =>
+        json(monitor({ last_status: "failed", last_error: "HTTP 404", retry_attempt: 0 })),
+    });
+    render(<MonitorDetail id="1" />);
+    expect(await screen.findByText(/The last check failed/)).toBeTruthy();
+    expect(screen.getByText("Next check")).toBeTruthy();
+    expect(screen.queryByText(/retried automatically/)).toBeNull();
   });
 
   it("explains each attempt in the check history", async () => {

@@ -197,7 +197,7 @@ Smallest design that meets the roadmap, reusing the persisted schedule:
 | `monitors` | `extraction_mode` (`html_full_page`), `extraction_expression` (NULL) | V2-1 |
 | `observations` | `extraction_mode` (`html_full_page`), `extraction_expression` (NULL), `match_count` (NULL) | V2-1 |
 | `monitors` | `retry_attempt` (0), `http_etag`, `http_last_modified`, `http_validators_url` (NULL) | V2-4 |
-| `check_runs` | `attempt` (1), `not_modified` (false), `retry_after_seconds` (NULL) | V2-4 |
+| `check_runs` | `attempt` (1), `not_modified` (false), `retry_after_seconds` (NULL), `retry_at` (NULL) | V2-4 |
 
 No changes to `change_events`. Migrations are tested on a copy of the founder's real
 V1 database (taken with the backup tool) before the real one is upgraded.

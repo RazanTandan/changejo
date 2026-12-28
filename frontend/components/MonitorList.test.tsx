@@ -45,6 +45,24 @@ describe("MonitorList", () => {
     expect(within(row).getByText("1 hour")).toBeTruthy();
   });
 
+  it("marks a next check that is a retry", async () => {
+    fakeApi({
+      "GET /monitors": () =>
+        json(
+          page([
+            monitor({ last_status: "failed", retry_attempt: 2 }),
+            monitor({ id: 2, name: "Other" }),
+          ]),
+        ),
+      "GET /config": () => json(CONFIG),
+    });
+    render(<MonitorList />);
+    const retrying = (await screen.findByRole("link", { name: "News" })).closest("tr")!;
+    expect(within(retrying).getByText("(retry 2)")).toBeTruthy();
+    const other = screen.getByRole("link", { name: "Other" }).closest("tr")!;
+    expect(within(other).queryByText(/retry/)).toBeNull();
+  });
+
   it("shows an error with a working Retry button", async () => {
     let fail = true;
     fakeApi({

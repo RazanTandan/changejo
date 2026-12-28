@@ -113,6 +113,9 @@ export function MonitorList() {
                         title={formatDateTime(monitor.next_check_at)}
                       >
                         {formatRelative(monitor.next_check_at, now)}
+                        {monitor.retry_attempt > 0 && (
+                          <span className="muted"> (retry {monitor.retry_attempt})</span>
+                        )}
                       </time>
                     ) : (
                       <span className="muted">Paused</span>

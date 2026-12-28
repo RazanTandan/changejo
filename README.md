@@ -10,11 +10,13 @@ text changes and shows what changed.
 > and with Docker Compose; the final release check (fresh install, acceptance
 > checklist, security) is in [docs/v1-release-report.md](docs/v1-release-report.md).
 >
-> **V2 in progress** (design: [docs/v2-design.md](docs/v2-design.md)). Milestones 1–4:
-> a monitor can watch the whole page (the default, as in V1) or only part of it, chosen
-> with a CSS selector or an XPath expression; or a JSON API, whole or with JSONPath.
-> Temporary failures are retried, websites are asked politely (pacing, `Retry-After`,
-> "not modified" responses), and the check history explains every failure.
+> **V2 complete** (Milestones 0–5; design: [docs/v2-design.md](docs/v2-design.md),
+> release check: [docs/v2-release-report.md](docs/v2-release-report.md)). A monitor can
+> watch the whole page (the default, as in V1) or only part of it, chosen with a CSS
+> selector or an XPath expression; or a JSON API, whole or with JSONPath. Temporary
+> failures are retried, websites are asked politely (pacing, `Retry-After`, "not
+> modified" responses), and the check history explains every failure. Coming from V1?
+> See [Upgrading](#upgrading).
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -126,8 +128,10 @@ Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/a
   Refreshes every 15 seconds.
 - **Add monitor**: enter a URL and press **Preview** to see exactly the text that will
   be tracked. Then choose a name and how often to check, and **Save**. The first check
-  runs right away and becomes the baseline (no change is reported for it). An invalid
-  or blocked URL (for example a private network address) cannot be saved. If the site
+  runs right away and becomes the baseline (no change is reported for it). The
+  dashboard does not let you save an invalid or blocked URL (for example a private
+  network address); the API accepts any well-formed URL, but every check of a blocked
+  one fails as blocked, without contacting it. If the site
   itself fails (timeout, error page, not HTML), you can still save it; failed checks
   are shown in its history (with the kind of problem in plain words), and temporary
   failures are retried a few minutes later (see "Retries" below).
@@ -407,6 +411,8 @@ check is then **unchanged**, marked "Not modified (HTTP 304)" in the history.
   and only in their standard forms. Changing the URL or what is watched forgets them.
 - Websites that ignore them simply send the page as usual. Comparison is still by text:
   a new label with the same text is **unchanged**, never a change.
+- Labels in a non-standard form (for example an `ETag` without its quotes) are not
+  used; such a site is simply fetched in full every time.
 
 ## Database
 
@@ -510,6 +516,58 @@ and change through the API; it also checks that damaged backups, a running backe
 and leftover `-wal` files are handled safely. Each of these safety checks was
 removed once to confirm a test fails without it.
 
+## Upgrading
+
+New versions keep all monitors and history: at startup the backend adds what the new
+version needs to the database ("migrations"); nothing existing is changed or removed.
+Existing monitors keep watching what they watched, and their next check compares with
+their last saved version (no new baseline, no change reported just for upgrading).
+**Always make a backup first**: it is the only way back to the older version.
+
+**With Docker** (PowerShell shown, Bash is the same), from the project folder:
+
+1. Make a backup and copy it out of Docker; keep a copy of `.env` too:
+   ```powershell
+   docker compose exec backend python -m app.tools.backup create
+   # -> /data/backups/changejo-<UTC date-time>.db
+   New-Item -ItemType Directory -Force data/docker-backups
+   docker compose cp backend:/data/backups/changejo-20261228-061752.db data/docker-backups/
+   ```
+2. Get the new version (`git pull`) and rebuild:
+   ```powershell
+   docker compose up -d --build
+   ```
+3. Check: `docker compose ps` shows both **(healthy)**; `docker compose logs backend`
+   shows a `Running upgrade ... -> ...` line for each migration, then
+   `Database schema is up to date`. Open the dashboard: your monitors and history are
+   there.
+
+**Running locally**: stop the backend, `uv run python -m app.tools.backup create` (in
+`backend/`), `git pull`, `uv sync` (in `backend/`) and `npm ci` (in `frontend/`), then
+start both again; the backend migrates the database at startup.
+
+**Going back to the older version.** An older version refuses to start on a database
+that a newer one has upgraded (its log says `Can't locate revision`; with Docker the
+backend keeps restarting and nothing is changed). To go back, check out the older
+version and restore the backup made before the upgrade; checks made since the upgrade
+are lost. With Docker, for V1:
+
+```powershell
+git checkout 6903397          # the last V1 commit (git checkout main returns to V2)
+docker compose build
+docker compose stop backend
+docker compose run --rm --no-deps -v ./data/docker-backups/changejo-20261228-061752.db:/restore.db:ro backend python -m app.tools.backup restore /restore.db
+docker compose up -d
+```
+
+The upgraded database stays in the volume as `/data/monitor.db.before-restore-<date-time>`.
+
+How this was verified (V1 → V2): on a copy of a real V1 database, in a separate
+Docker Compose project, with the V1 images and then the V2 images: backup, upgrade,
+every old row compared (all unchanged), checks through the dashboard; V1 started on
+the upgraded database (refused, nothing changed); the rollback above; and upgrading
+again. See [docs/v2-release-report.md](docs/v2-release-report.md).
+
 ## Troubleshooting
 
 | Problem | What to do |
@@ -529,6 +587,7 @@ removed once to confirm a test fails without it.
 | Telegram test: **"Bad Request: chat not found" (400)** | Wrong chat ID (often `update_id` was copied), or you haven't pressed **Start** in the bot's chat. |
 | Telegram test: **"Forbidden: bot was blocked by the user"** | Unblock the bot in Telegram and press **Start**. |
 | Restore says **"The database is in use"** | Stop the backend first, then restore. |
+| After going back to an older version the backend **keeps restarting** (`Can't locate revision`) | The database was upgraded by a newer version. Restore the backup made before the upgrade (see Upgrading), or return to the newer version. |
 | Dashboard data looks wrong after a restore | Make sure you restarted the backend. The previous database is still in `data/monitor.db.before-restore-*` if you need to go back. |
 
 The backend's terminal (with Docker: `docker compose logs -f backend`) shows what it
@@ -559,6 +618,11 @@ npm run build
 - Fetches pages with plain HTTP requests only. Pages that require JavaScript rendering,
   a login, or that block automated requests cannot be monitored. The same goes for JSON
   APIs that need a key or token.
+- CSS selectors and XPath see the HTML the server sends, not what JavaScript builds in
+  the browser. JSONPath follows RFC 9535 without the regular-expression functions
+  (`match`, `search`).
+- Retries: at most 2 per scheduled check; a site that is down for longer simply fails
+  until its next regular check.
 - Backups are not automatic: run the backup command yourself (for example weekly) and
   keep a copy outside this computer.
 - **Change URL** on a monitor's page does not show a preview first (Add monitor does).

@@ -480,6 +480,9 @@ function LatestResult({ monitor }: { monitor: Monitor }) {
             ? `The last successful version (${formatDateTime(monitor.last_success_at)}) is kept and is still used for comparison.`
             : "There has been no successful check yet, so there is no baseline."}
         </p>
+        {monitor.is_active && monitor.retry_attempt > 0 && (
+          <p>This looks temporary, so it is retried automatically (see Next retry below).</p>
+        )}
       </Notice>
     );
   }
