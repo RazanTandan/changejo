@@ -1,0 +1,294 @@
+# ChangeJo V3 — audit and design (V3 milestone 0)
+
+Status: **proposal, waiting for founder approval.** No code has been changed for V3.
+Date: 28 Dec 2026. Audited code: commit `6060d8c` (V2 complete, see
+[v2-release-report.md](v2-release-report.md)).
+
+V3 goal (from the founder's roadmap): help tell meaningful changes from routine
+noise, **without silently hiding real changes**: per-monitor ignore rules,
+conservative and versioned normalization, better text and JSON diffs, deterministic
+summaries, and versioned comparison settings with deliberate baselines. No AI, no
+guessing.
+
+## 1. Audit results
+
+Checks re-run on 28 Dec 2026 on `6060d8c`: see section 7 (all passed).
+
+How a V2 check compares today (`services/content.py`, `services/checks.py`):
+fetch → extraction by mode (whole page / CSS / XPath / whole JSON / JSONPath) →
+the standard text normalization (HTML modes) or canonical JSON → bounded length →
+SHA-256 → compare with the latest observation of the same `url_revision`, settings
+and `extractor_version` → baseline / unchanged / changed with a unified diff.
+The observation stores **one** text (`extracted_text`), which is both what was
+extracted and what was compared.
+
+### Capability matrix (V3 requirements against V2)
+
+| V3 requirement | Status in V2 | Where / evidence |
+|---|---|---|
+| Conservative normalization (NFC, line endings, trim, collapse spaces and blank lines, case-sensitive, keeps numbers/dates/punctuation/order) | ✅ exactly these rules, idempotent, tested | `normalization.py`, `test_normalization.py` |
+| Normalization documented and versioned | ⚠️ documented in the module; versioned only implicitly through `extractor_version` | `content.py` |
+| HTML ignore rules (CSS/XPath) | ❌ missing | — |
+| JSON ignore rules (JSONPath) | ❌ missing | — |
+| Separate extracted vs comparison representation | ❌ one text per observation | `Observation.extracted_text` |
+| Versioned comparison configuration, referenced by each observation | ⚠️ partly: each observation stores mode, expression, extractor version; no ignore/normalization settings exist yet; no version number or history | `models.py`, `_comparable` |
+| Settings change = deliberate new baseline, no false change alert | ✅ for URL and extraction settings (`url_revision`), confirmation dialog in the UI | `monitors._start_new_baseline`, `MonitorDetail.tsx` |
+| Text diff: additions/removals clear, bounded, truncation explicit, escaped | ✅ unified diff, +/− markers and screen-reader labels, size and time bounds, "approximate"/"truncated" notices | `diff.py`, `DiffView.tsx`, `ChangeView.tsx` |
+| Compact change summary | ⚠️ added/removed line counts stored and shown; no per-change summary for JSON | `ChangeEvent.added_lines/removed_lines` |
+| Word-level highlights in changed lines | ❌ | — |
+| Structured JSON diff (paths added/removed/changed) | ❌ JSON changes are shown as a line diff of canonical JSON | — |
+| Old/new versions accessible from a change | ✅ | change page links both observations |
+| Notification thresholds | ❌ (optional in the roadmap) | — |
+| Manual baseline reset | ❌ (optional in the roadmap) | — |
+| Preview of what is compared | ✅ one stage (selected text); ❌ no before/after rules or normalization | `preview.py`, `PreviewResult.tsx` |
+| Never label a failed latest attempt "unchanged" | ✅ status badge shows the last attempt's result | `ui.tsx` (`MonitorStatusBadge`) |
+
+Nothing in V3 exists yet, so there is nothing to duplicate. The V1/V2 normalization
+already *is* the roadmap's conservative default, which keeps the upgrade simple: for
+monitors without rules, V3's comparison text is the same text as today, so **no
+monitor needs a new baseline at upgrade** (section 3.6).
+
+### Measured facts that shape the design
+
+- **JSONPath locations.** The pinned `jsonpath-rfc9535` returns, for every match, its
+  exact location (`$['a'][0]['id']`, as a tuple `('a', 0, 'id')`). So JSON ignore
+  rules can remove exactly the matched values, and the JSON diff can name stable
+  paths. Tested on 28 Dec.
+- **Two HTML trees.** CSS selectors run on BeautifulSoup's tree (soupsieve), XPath on
+  lxml's tree; a monitor may mix them (for example an XPath selection with a CSS
+  ignore rule). Both trees come from the same lxml parser: on 6 samples (clean, messy,
+  unusual tags, httpbin, a real 1,522-element Wikipedia page) the two trees had the
+  **same elements in the same order**. So a match in one tree can be found in the
+  other by its position, with the tag names as a cross-check (section 3.2).
+- **Storage.** The founder's database holds 28 saved versions with 39 KB of text in
+  total (largest 1.4 KB). Keeping a second text per version (the comparison text) is
+  cheap; it is stored only when it differs from the extracted text.
+
+## 2. Design principles applied
+
+- **Nothing is hidden by default.** No automatic rules, no guessed "dynamic" content,
+  every optional transformation off by default and explained in the UI.
+- **Explainable**: every version records what was extracted, what was compared, which
+  rules removed how much, and the settings version used.
+- **History is never rewritten**: old texts, hashes and diffs stay as they are; new
+  formats live next to old ones with explicit version fields.
+- Additive migrations; V1/V2 data stays readable; same security boundaries (rules
+  run in the same time-limited worker as selections; no code, no regex).
+- Keep simple monitoring simple: the Add-monitor form does not change; the new
+  settings live on the monitor page.
+
+## 3. Proposed design
+
+### 3.1 The V3 comparison pipeline
+
+```
+Safe fetch → parse (HTML or JSON)
+  → extraction (V2 modes)                  ─┐
+  → ignore rules, inside the watched part   │  one worker process,
+  → standard normalization (V1 rules)       │  one time limit
+  → optional normalization options          ─┘
+  → comparison text → SHA-256 → compare with the previous comparable version
+  → changed: unified diff + (JSON) structural diff + summary → change event
+  → optional Telegram message (unchanged rules)
+```
+
+Two texts per saved version:
+
+- `extracted_text`: the watched part **without** ignore rules (standard normalization
+  only). Always kept, so you can see what was fetched and what rules removed.
+- `comparison_text` (new): what was actually compared. Stored only when it differs;
+  empty means "same as `extracted_text`" (true for every V1/V2 version, and for
+  monitors without rules or options). `content_hash` is the hash of the comparison
+  text, which for old rows is unchanged by definition.
+
+The diff is made from the comparison texts, so it shows exactly what was compared
+(ignored parts never appear in it).
+
+### 3.2 HTML ignore rules
+
+- Per monitor, an ordered list of up to **20** rules, each a CSS selector or an XPath
+  (max 1000 characters), validated on save like V2 expressions (same libraries, same
+  XPath restrictions: standard functions only, no extensions, no regex).
+- **Order: select first, then ignore inside.** The watched part (whole page, or the
+  CSS/XPath selection) is chosen first; rules then remove elements **inside** it.
+  An XPath rule is evaluated on the whole document (so `//span[@class="date"]` works
+  as written) and only its matches inside the watched part count. A rule's **match
+  count** is the number of elements it removed inside the watched part.
+- Rules must select **elements**. An XPath rule that returns text, attributes or a
+  number (e.g. `count(//p)`) is refused when the check or preview runs, with a clear
+  message. (Removing text nodes or attributes is a possible later extension.)
+- **Overlaps**: rules are independent; each one's count is what it alone matches;
+  the removed set is their union (an element inside a removed element is simply gone).
+  Order does not change the result.
+- **Mixing CSS and XPath**: each rule runs on its own tree; matches are carried over
+  to the tree the extraction uses by document position, verified by tag name; if the
+  trees ever disagree the check fails with `extraction_failed` instead of guessing.
+- A rule that matches nothing is a **visible warning** in the preview and on the
+  version (its count is 0), not an error: content may come and go.
+- **If the rules remove everything**, the check fails with a new code
+  `all_content_ignored` ("the ignore rules removed everything that is watched; the
+  last saved text is kept"), never an empty baseline. A failure category is added.
+- Limits: total removed elements ≤ `APP_EXTRACTION_MAX_MATCHES`; time: the existing
+  worker time limit covers extraction plus rules.
+
+### 3.3 JSON ignore rules
+
+- Up to **20** JSONPath rules (RFC 9535, same restrictions as V2: no regex functions).
+- **Order: select first, then ignore inside**, as for HTML. For whole JSON the watched
+  part is the whole document; for JSONPath it is each selected value.
+- A matched **object member** is removed from its object; a matched **array element**
+  is removed from its array, and the remaining elements keep their order. The parent
+  object or array is never removed unless a rule selects it itself (an object left
+  empty stays `{}`). A rule matching the watched value itself (e.g. `$`) removes it;
+  if nothing is left, `all_content_ignored` as above.
+- Matches are removed by their exact location, deepest first, so removing one never
+  shifts the location of another. Counts and overlaps as for HTML.
+- The stored raw JSON is never changed (only the comparison text is filtered).
+
+### 3.4 Normalization
+
+- The V1/V2 rules become the fixed **standard normalization**, version `text-1`,
+  documented step by step in the README (they are the roadmap's conservative
+  defaults). They are not configurable: switching them off would only add noise.
+- Optional options (off by default, each explained in the UI, each a new baseline):
+  - **Ignore letter case** (`casefold`): "Sold out" and "SOLD OUT" compare equal. The
+    comparison text and its diff are then shown in lower case, and the UI says so.
+  - Nothing else is proposed for V3. The roadmap forbids removing numbers, dates,
+    punctuation or URLs, sorting, or blanket lowercasing by default; real noise
+    (timestamps, counters, ads) is better handled by explicit ignore rules, which say
+    exactly what they remove.
+- JSON: canonical JSON stays as in V2 (`json-1`); no JSON normalization options.
+- Preview shows each stage that differs: watched text → after ignore rules → compared
+  text (lower case if chosen), with each rule's match count.
+
+### 3.5 Versioned comparison settings
+
+New table **`comparison_configs`**: one immutable row per version of a monitor's
+settings.
+
+| Column | Meaning |
+|---|---|
+| `id`, `monitor_id` (cascade delete), `version` (1, 2, 3… per monitor) | identity |
+| `extraction_mode`, `extraction_expression` | as in V2 |
+| `ignore_rules` | JSON list of `{"kind": "css"\|"xpath"\|"jsonpath", "expression": "…"}` |
+| `normalization` | JSON object, e.g. `{"profile": "text-1", "ignore_case": false}` |
+| `comparison_format` | e.g. `text-1`, `json-1` (bumped when the pipeline's output changes) |
+| `created_at` | when these settings started |
+
+- `monitors.config_id` → the current version; `observations.config_id` → the version
+  that produced the text. Two versions are comparable only if they have the **same
+  `config_id`** (and `url_revision`, kept as today).
+- Any settings change creates a new version and starts a new baseline (as V2 already
+  does for extraction settings): confirmation dialog with before/after preview, no
+  change alert, old versions and history kept. The check history shows "Settings
+  changed (version N)" at that point.
+- A table rather than a JSON column on every row: it gives a readable settings history
+  per monitor, keeps rows small, and makes "which settings produced this text" a
+  single join. (The roadmap allows either; for a single-user app both are fine.)
+
+### 3.6 Diffs and summaries
+
+- **Text** (stored format unchanged, `diff_format = "unified-1"` for old and new
+  changes): the change page gains a compact summary line ("3 lines added, 1 removed;
+  2 parts ignored by rules"), **word-level highlights** inside changed line pairs
+  (computed in the browser from the stored diff, bounded, rendered as text), long
+  lines wrapped, truncation notices as today.
+- **JSON structural diff** (`diff_format = "json-1"`, stored next to the unified diff
+  as a bounded JSON list): changed scalar values (old and new), added paths, removed
+  paths, with stable paths written `$.features.new_dashboard`
+  (`$['odd key']` when needed). **Arrays**: unchanged elements are matched in order
+  (longest common subsequence over the elements' canonical text, like a line diff),
+  so inserting one element reports one addition, not a change of every later index;
+  a run of replaced elements of equal length is compared element by element. No IDs
+  are assumed. Limits: depth 64, at most 200 reported changes (then "and N more"),
+  output size bounded; truncation shown. Described in the UI as a structural
+  comparison, not "meaning". For JSONPath monitors the selected values are treated as
+  a list (`$[0]`, `$[1]`, … of the results).
+- **Summary counts** stored on the change event (new columns): `paths_added`,
+  `paths_removed`, `paths_changed` (JSON), plus `ignored_count` on each version (how
+  much the rules removed). Deterministic, no LLM.
+- Old change events keep showing exactly as today.
+
+### 3.7 UI
+
+- Add monitor: **unchanged** (simple monitoring stays simple).
+- Monitor page: a new **"Comparison settings"** card, collapsed by default, with
+  sections *What to watch* (moved from Edit), *Ignore rules* (list, add, remove,
+  match counts from the last check, warning that broad rules can hide real changes),
+  *Normalization* (the standard rules explained, the "ignore letter case" option).
+  Saving shows the before/after preview and the new-baseline confirmation.
+- Change page: summary line, word highlights, JSON path list for JSON monitors,
+  "ignored by rules" summary, the settings version, links to both versions.
+- Saved version page: "what was extracted" and "what was compared" when they differ.
+
+### 3.8 Database changes (Alembic, additive)
+
+| Table | Change |
+|---|---|
+| new `comparison_configs` | as in 3.5 |
+| `monitors` | `config_id` |
+| `observations` | `config_id`, `comparison_text` (NULL = same as `extracted_text`), `ignored_count` (NULL = no rules) |
+| `change_events` | `diff_format` (default `unified-1`), `structured_diff` (NULL), `paths_added/removed/changed` (NULL) |
+
+Migration: for every monitor, one config row per distinct (mode, expression) found
+in its versions and current settings, numbered in order of first use; every existing
+observation points to the config that matches its own mode and expression; no rules,
+standard normalization. **No text or hash is rewritten**, and since the comparison
+text of a monitor without rules is the same text as today, existing monitors continue
+comparing without a new baseline. Tested on copies of the founder's real database
+(V1 and V2 versions). Rollback as for V2: restore the pre-upgrade backup.
+
+### 3.9 Deferred (roadmap "optional")
+
+- **Notification thresholds** (notify only if ≥ N lines/paths changed): proposed to
+  defer. Every change would still be recorded, but it adds a second notion of
+  "change" to explain; it can be added later without schema changes to history.
+- **Manual baseline reset**: proposed to skip. A check always compares with the
+  latest version, so a reset adds little; settings changes already start baselines.
+
+## 4. Milestones (as in the roadmap)
+
+| # | Content | Ends with |
+|---|---|---|
+| V3-1 | Comparison pipeline: `comparison_configs`, `comparison_text`, versioned normalization (`text-1`), migration, V2 behavior unchanged | Old monitors identical, migration tested on a real-data copy |
+| V3-2 | Ignore rules: HTML (CSS/XPath) and JSON (JSONPath), validation, counts, preview stages, warnings, limits | Usable ignore rules |
+| V3-3 | Normalization: the explained standard rules, "ignore letter case", pre/post preview, tests that numbers/dates/prices/order survive | |
+| V3-4 | Diffs: summary, word highlights, JSON structural diff, bounds, tests for nested objects, arrays, large changes | |
+| V3-5 | UI/history: Comparison settings card, settings versions in history, change diagnostics | |
+| V3-6 | Release verification: V1/V2 database copies, full suites, upgrade and restore, V3 checklist, report | V3 done |
+
+Each milestone: concepts explained first, tests, mutation check where rules or
+security-relevant code change, all checks, one commit, stop for approval.
+
+## 5. Risks
+
+| Risk | Mitigation |
+|---|---|
+| Broad ignore rules hide real changes | Never automatic; counts visible on every check; warning in the UI; one-click removal; rules removing everything fail loudly |
+| CSS and XPath rules on different trees | Same parser (measured identical); matches carried over by position and verified by tag; mismatch = clear failure |
+| Slow rule expressions | Same worker process and time limit as V2 selections; rule and match limits |
+| Upgrade forcing new baselines or false changes | Comparison text identical for monitors without rules; hashes never rewritten; migration tested on real copies |
+| JSON diff noise for arrays | Order-preserving matching of unchanged elements; bounded output; "structural, not semantic" wording |
+| Two texts per version doubling storage | Comparison text stored only when different; measured: tiny for this database |
+
+## 6. Decisions for the founder
+
+1. **Order**: ignore rules work *inside* the watched part (select first, then ignore).
+   Recommended.
+2. **Rules select elements / values only** (no text nodes or attributes in V3), at
+   most 20 per monitor. Recommended.
+3. **Rules removing everything** → the check fails (`all_content_ignored`), the last
+   text is kept. Recommended.
+4. **Normalization**: keep today's rules as the fixed standard; one optional setting,
+   "Ignore letter case". Recommended. (Alternative: no options at all in V3.)
+5. **JSON arrays**: match unchanged elements in order (like a line diff) rather than
+   comparing index by index. Recommended.
+6. **Defer** notification thresholds; **skip** manual baseline reset. Recommended.
+7. **Where settings live**: the monitor page's new "Comparison settings" card; the
+   Add-monitor form stays as it is. Recommended.
+8. **Settings history** as a separate table (`comparison_configs`). Recommended.
+
+## 7. Checks run for this audit (28 Dec 2026, commit `6060d8c`)
+
+Backend ruff, format, mypy (82 files) and **934 tests passed**; frontend lint,
+format, typecheck, **78 tests passed**, production build OK.

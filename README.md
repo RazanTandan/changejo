@@ -17,6 +17,9 @@ text changes and shows what changed.
 > failures are retried, websites are asked politely (pacing, `Retry-After`, "not
 > modified" responses), and the check history explains every failure. Coming from V1?
 > See [Upgrading](#upgrading).
+>
+> **V3 in progress** (design: [docs/v3-design.md](docs/v3-design.md)): ignore rules,
+> versioned comparison settings, clearer text and JSON diffs.
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
