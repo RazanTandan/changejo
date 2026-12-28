@@ -367,6 +367,32 @@ comparing without a new baseline. Tested on copies of the founder's real databas
   constraint of the models with the migrated database (Alembic's own comparison
   ignores them).
 
+### 3.14 As built in V3-5 (differences from 3.5 and 3.7)
+
+- **Comparison settings card** on the monitor page (`components/ComparisonSettings.tsx`),
+  a collapsed `<details>` whose summary names the settings version and what it does
+  ("version 3 · Whole page · 1 ignore rule"). Sections: *What is watched* (moved out
+  of Edit), *Ignore rules* and *Normalization* (the six standard steps, or canonical
+  JSON, explained; the letter case option). Edit keeps name, interval and URL. The
+  forms are remounted for each new settings version, so they always start from it.
+- **No "Settings changed" history event.** The check history instead gives each run
+  its `settings_version` and each baseline a `baseline_reason` (`first_check`,
+  `new_url`, `new_settings`, `new_text_rules`), derived from the saved version just
+  before it (`services/history.py`, one small query per baseline on the page). This
+  is exact because a check compares only with the newest saved version of the same
+  URL revision and a settings edit starts a new revision; it needs no migration and
+  also explains V1/V2 history. A URL change wins over a settings change made in the
+  same edit.
+- **Settings history**: `GET /api/monitors/{id}/settings-versions` and a fourth
+  history tab, *Settings*, with each version's contents and how many saved versions
+  it made.
+- **Change diagnostics**: the change page links both saved versions, notes a text cut
+  at the size limit and a URL changed since, and has a collapsed *How this change was
+  found* list (watched part and match counts, settings version, comparison format,
+  each rule's count now and before, letter case, diff mode and truncation). The saved
+  version page shows its settings version and format.
+- **Not built** (as decided in V3-0): notification thresholds, manual baseline reset.
+
 ## 4. Milestones (as in the roadmap)
 
 | # | Content | Ends with |

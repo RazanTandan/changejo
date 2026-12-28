@@ -59,7 +59,7 @@ describe("extraction helpers", () => {
 });
 
 describe("older versions", () => {
-  const current = monitor({ url_revision: 3 }) as Monitor;
+  const current = monitor({ url_revision: 3, settings_version: 1 }) as Monitor;
   const version = (overrides: Partial<ObservationSummary>) =>
     ({
       requested_url: current.url,
@@ -78,7 +78,9 @@ describe("older versions", () => {
         current,
       ),
     ).toBe("different selection (CSS selector: #a)");
-    expect(olderVersionNote(version({}), current)).toBe("before a settings change");
+    expect(olderVersionNote(version({ settings_version: 0 }), current)).toBe("older settings");
+    // Same URL, selection and settings: the URL was changed and back.
+    expect(olderVersionNote(version({ settings_version: 1 }), current)).toBe("before a URL change");
   });
 });
 

@@ -139,6 +139,24 @@ export interface CheckRun {
   retry_at: string | null;
   failure_category: FailureCategory | null;
   temporary_failure: boolean | null;
+  /** V3: the settings version of the text this check saved or confirmed. */
+  settings_version: number | null;
+  /** V3: for a baseline, why nothing was compared. */
+  baseline_reason: BaselineReason | null;
+}
+
+export type BaselineReason = "first_check" | "new_url" | "new_settings" | "new_text_rules";
+
+/** One version of a monitor's comparison settings (V3); versions never change. */
+export interface SettingsVersion {
+  version: number;
+  created_at: string;
+  extraction_mode: ExtractionMode;
+  extraction_expression: string | null;
+  ignore_rules: IgnoreRule[];
+  ignore_case: boolean;
+  /** Saved texts made with these settings. */
+  saved_versions: number;
 }
 
 export type FailureCategory =

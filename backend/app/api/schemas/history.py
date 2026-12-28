@@ -9,8 +9,9 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, computed_field
 
-from app.api.schemas.monitors import IgnoreRuleResult
+from app.api.schemas.monitors import IgnoreRuleOut, IgnoreRuleResult
 from app.db.models import CheckRunStatus, DiffFormat, ExtractionMode
+from app.services.history import BaselineReason
 from app.services.retry_policy import FailureCategory, failure_category, is_temporary
 
 
@@ -45,6 +46,12 @@ class CheckRunOut(BaseModel):
     not_modified: bool
     retry_after_seconds: int | None
     retry_at: datetime | None
+    # V3: the settings version of the text this check saved or confirmed
+    # (null without a text), and for a baseline why nothing was compared:
+    # "first_check", "new_url", "new_settings" or "new_text_rules" (an update
+    # of ChangeJo changed how the text is made).
+    settings_version: int | None = None
+    baseline_reason: BaselineReason | None = None
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -144,3 +151,16 @@ class ChangeDetail(ChangeSummary):
     json_diff: JsonDiffOut | None
     previous_observation: ObservationOut
     current_observation: ObservationOut
+
+
+class SettingsVersionOut(BaseModel):
+    """One version of a monitor's comparison settings (V3). Versions never
+    change; the highest is the monitor's current one."""
+
+    version: int
+    created_at: datetime
+    extraction_mode: ExtractionMode
+    extraction_expression: str | None
+    ignore_rules: list[IgnoreRuleOut]
+    ignore_case: bool
+    saved_versions: int  # saved texts made with these settings

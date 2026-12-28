@@ -20,6 +20,8 @@ const failed = (overrides: Partial<CheckRun>): CheckRun => ({
   retry_at: null,
   failure_category: "timeout",
   temporary_failure: true,
+  settings_version: null,
+  baseline_reason: null,
   ...overrides,
 });
 

@@ -491,6 +491,65 @@ input[aria-invalid="true"] {
   min-width: 0;
 }
 
+/* --- comparison settings and history (V3) -------------------------------------- */
+
+.comparison-settings > summary,
+.diagnostics > summary {
+  font-size: 1.05rem;
+}
+
+.summary-detail {
+  display: block;
+  margin-top: 0.2rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.diagnostics[open] > summary {
+  margin-bottom: 0.75rem;
+}
+
+.explain > summary {
+  font-weight: 400;
+  font-size: 0.9rem;
+}
+
+.explain ol {
+  margin: 0.25rem 0 0;
+  padding-left: 1.5rem;
+}
+
+.baseline-reason {
+  display: block;
+  margin-top: 0.2rem;
+}
+
+.settings-versions li {
+  flex-direction: column;
+  align-items: stretch;
+}
+
+.settings-versions .badge {
+  margin-left: 0.5rem;
+}
+
+.settings-facts {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.15rem 1rem;
+  margin: 0.25rem 0 0;
+  font-size: 0.9rem;
+}
+
+.settings-facts dt {
+  color: var(--muted);
+}
+
+.settings-facts dd {
+  margin: 0;
+  min-width: 0;
+}
+
 /* --- tables ----------------------------------------------------------------- */
 
 .table-wrap {

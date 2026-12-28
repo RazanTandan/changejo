@@ -77,6 +77,9 @@ describe("ObservationView with ignore rules", () => {
     );
     expect(screen.getByText(/What was compared \(8 characters/)).toBeTruthy();
     expect(screen.getByLabelText("Compared text").textContent).toBe("Headline");
+    expect(screen.getByText("Settings").nextElementSibling?.textContent).toBe(
+      "version 2 · page text after the standard clean-up (text-1)",
+    );
   });
 
   it("shows neither without rules", async () => {
@@ -259,6 +262,73 @@ describe("ChangeView summary and JSON diff", () => {
     expect(screen.getByText(/\$\[0\] is the first one/)).toBeTruthy();
     expect(screen.getByText("Summary").nextElementSibling?.textContent).toBe(
       "2 lines added, 1 removed · 250 values changed, 1 added, 1 removed · diff cut off",
+    );
+  });
+
+  it("shows how the change was found", async () => {
+    fakeApi({ "GET /changes/3": () => json(change({})) });
+    render(<ChangeView id="3" />);
+    const summary = await screen.findByText("How this change was found");
+    const facts = summary.closest("details")!;
+    const fact = (label: string) =>
+      within(facts).getByText(label, { selector: "dt" }).nextElementSibling?.textContent;
+    expect(fact("Watched")).toBe("Whole JSON");
+    expect(fact("Settings")).toBe("version 1 (both versions were made with it)");
+    expect(fact("Compared")).toBe("canonical JSON (json-1)");
+    expect(fact("Ignore rules")).toBe("JSONPath: $.time — removed 2 values now, 0 before");
+    expect(fact("Letter case")).toBe("counts");
+    expect(fact("Diff")).toBe("line by line and by JSON path");
+    expect(
+      screen.getAllByRole("link", { name: /2026/ }).map((link) => link.getAttribute("href")),
+    ).toEqual(["/observations/4", "/observations/5"]);
+    expect(screen.queryByText("Checked URL")).toBeNull();
+    expect(screen.queryByText(/text cut at the configured size limit/)).toBeNull();
+  });
+
+  it("says when a text was cut or the URL has changed since", async () => {
+    fakeApi({
+      "GET /changes/3": () =>
+        json(
+          change({
+            monitor_url: "https://example.com/new",
+            diff_format: "unified-1",
+            paths_added: null,
+            paths_removed: null,
+            paths_changed: null,
+            json_diff: null,
+            diff_truncated: true,
+            current_observation: observation({
+              extraction_mode: "html_css_selector",
+              extraction_expression: "#price",
+              match_count: 2,
+              comparison_format: "text-1",
+              text_truncated: true,
+              ignore_case: true,
+            }),
+            previous_observation: observation({
+              id: 4,
+              extraction_mode: "html_css_selector",
+              extraction_expression: "#price",
+              match_count: 1,
+            }),
+          }),
+        ),
+    });
+    render(<ChangeView id="3" />);
+    const label = await screen.findByText("Checked URL");
+    expect(label.nextElementSibling?.textContent).toBe(
+      "https://example.com/api (the monitor’s URL was changed since)",
+    );
+    expect(screen.getAllByText(/text cut at the configured size limit/)).toHaveLength(1);
+    const facts = screen.getByText("How this change was found").closest("details")!;
+    const fact = (name: string) =>
+      within(facts).getByText(name, { selector: "dt" }).nextElementSibling?.textContent;
+    expect(fact("Watched")).toBe("CSS selector: #price — 1 → 2 matches");
+    expect(fact("Compared")).toBe("page text after the standard clean-up (text-1)");
+    expect(fact("Ignore rules")).toBe("none");
+    expect(fact("Letter case")).toBe("ignored (compared in lower case)");
+    expect(fact("Diff")).toBe(
+      "line by line, changed words highlighted · cut off (too large to show in full)",
     );
   });
 

@@ -12,7 +12,13 @@ from app.api.deps import (
 )
 from app.api.routes.history import observation_summary
 from app.api.schemas.errors import ErrorResponse
-from app.api.schemas.history import ChangeSummary, CheckRunOut, ObservationSummary, Page
+from app.api.schemas.history import (
+    ChangeSummary,
+    CheckRunOut,
+    ObservationSummary,
+    Page,
+    SettingsVersionOut,
+)
 from app.api.schemas.monitors import (
     IgnoreRuleOut,
     IgnoreRuleResult,
@@ -24,7 +30,7 @@ from app.api.schemas.monitors import (
     PreviewResponse,
     to_rules,
 )
-from app.db.models import ComparisonConfig, Monitor
+from app.db.models import CheckRun, ComparisonConfig, Monitor
 from app.services import history
 from app.services import monitors as service
 from app.services.comparison import ComparisonOptions, options_from_json, validate_options
@@ -229,14 +235,30 @@ HistoryOffset = Annotated[int, Query(ge=0)]
     response_model=CheckRunOut,
     responses={409: {"model": ErrorResponse, "description": "Paused, or already being checked"}},
 )
-async def check_now(monitor_id: MonitorId, runner: CheckRunnerDep) -> CheckRunOut:
+async def check_now(
+    monitor_id: MonitorId, runner: CheckRunnerDep, session: SessionDep
+) -> CheckRunOut:
     """Check the page now and wait for the result.
 
     A website problem is not an error response: it is a check with status
     ``failed`` and an ``error_code``. The next scheduled check is computed from
     this check's start time.
     """
-    return CheckRunOut.model_validate(await runner.run_check(monitor_id))
+    run = await runner.run_check(monitor_id)
+    [out] = await _check_runs_out(session, [run])
+    return out
+
+
+async def _check_runs_out(session: SessionDep, runs: list[CheckRun]) -> list[CheckRunOut]:
+    details = await history.run_details(session, runs)
+    out = []
+    for run in runs:
+        item = CheckRunOut.model_validate(run)
+        if (found := details.get(run.id)) is not None:
+            item.settings_version = found.settings_version
+            item.baseline_reason = found.baseline_reason
+        out.append(item)
+    return out
 
 
 @router.get("/{monitor_id}/checks", response_model=Page[CheckRunOut])
@@ -249,7 +271,7 @@ async def list_checks(
     """Every check attempt, newest first, including failures."""
     items, total = await history.list_check_runs(session, monitor_id, limit=limit, offset=offset)
     return Page[CheckRunOut](
-        items=[CheckRunOut.model_validate(run) for run in items],
+        items=await _check_runs_out(session, items),
         total=total,
         limit=limit,
         offset=offset,
@@ -285,6 +307,36 @@ async def list_changes(
     items, total = await history.list_changes(session, monitor_id, limit=limit, offset=offset)
     return Page[ChangeSummary](
         items=[ChangeSummary.model_validate(event) for event in items],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
+@router.get("/{monitor_id}/settings-versions", response_model=Page[SettingsVersionOut])
+async def list_settings_versions(
+    monitor_id: MonitorId,
+    session: SessionDep,
+    limit: HistoryLimit = 50,
+    offset: HistoryOffset = 0,
+) -> Page[SettingsVersionOut]:
+    """The monitor's comparison settings versions, newest (current) first (V3)."""
+    rows, total = await history.list_settings_versions(
+        session, monitor_id, limit=limit, offset=offset
+    )
+    return Page[SettingsVersionOut](
+        items=[
+            SettingsVersionOut(
+                version=row.config.version,
+                created_at=row.config.created_at,
+                extraction_mode=row.config.extraction_mode,
+                extraction_expression=row.config.extraction_expression,
+                ignore_rules=[IgnoreRuleOut(**rule) for rule in row.config.ignore_rules],
+                ignore_case=options_from_json(row.config.normalization).ignore_case,
+                saved_versions=row.saved_versions,
+            )
+            for row in rows
+        ],
         total=total,
         limit=limit,
         offset=offset,

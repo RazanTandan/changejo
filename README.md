@@ -138,14 +138,20 @@ Open http://127.0.0.1:3000. API docs (development only): http://127.0.0.1:3000/a
   itself fails (timeout, error page, not HTML), you can still save it; failed checks
   are shown in its history (with the kind of problem in plain words), and temporary
   failures are retried a few minutes later (see "Retries" below).
-- **Monitor page**: **Check now**, **Pause**/**Resume**, **Edit** (name, interval),
-  **Change URL** (starts a new baseline), and **Delete** (asks for confirmation; removes
-  all history). Tabs show detected **Changes**, the **Check history** (including
-  errors), and **Saved versions** of the page text.
+- **Monitor page**: **Check now**, **Pause**/**Resume**, **Edit** (name, interval,
+  and **Change URL**, which starts a new baseline), and **Delete** (asks for
+  confirmation; removes all history). The **Comparison settings** card (collapsed until
+  you open it) holds everything that decides which text is compared: *What is
+  watched*, *Ignore rules*, and *Normalization* (the standard clean-up explained, and
+  the letter case option); see "Settings versions" below. Tabs show detected
+  **Changes**, the **Check history** (including errors, and for each baseline why it
+  was one), **Saved versions** of the page text, and the **Settings** versions.
 - **Settings**: whether Telegram notifications are set up, and a button to send a
   test message (see [Telegram notifications](#telegram-notifications-optional)).
-- **Change page**: what changed, as lines added (+) and removed (−), plus the full
-  previous and current text.
+- **Change page**: a summary line, what changed (see "Reading a change"), links to
+  both saved versions, and under **How this change was found**: what was watched,
+  the settings version, how the text was compared, what each ignore rule removed
+  (now and before), the letter case option, and whether the diff was cut off.
 
 Page text from monitored sites is always displayed as plain text, never as HTML.
 
@@ -267,7 +273,7 @@ API docs: http://127.0.0.1:3000/api/docs (development mode).
 
 ## Watching part of a page (CSS selector or XPath)
 
-"What to watch" (when adding a monitor, or under **Edit** on its page) can be the
+"What to watch" (when adding a monitor, or under **Comparison settings** on its page) can be the
 **whole page** (default) or only part of it. Only that part is compared, so a changing
 banner or "last updated" line elsewhere no longer counts as a change.
 
@@ -328,7 +334,7 @@ for a page monitor, fails with `unsupported_content_type` and says which mode fi
 
 Some parts of a page change at every visit without meaning anything: a timestamp, a
 visitor counter, an ad. **Ignore rules** leave them out of the comparison. They are
-edited under **Edit → What is compared** on a monitor's page (or sent
+edited under **Comparison settings → Ignore rules** on a monitor's page (or sent
 as `ignore_rules` when creating or editing a monitor through the API).
 
 | Watching | Rule kinds | Examples |
@@ -366,7 +372,7 @@ as `ignore_rules` when creating or editing a monitor through the API).
 
 ## Ignore letter case
 
-Under **Edit → What is compared**, web page monitors (whole page, CSS selector, XPath)
+Under **Comparison settings → Normalization**, web page monitors (whole page, CSS selector, XPath)
 have one comparison option, **Ignore letter case**, off by default. With it on,
 "Sold out" and "SOLD OUT" count as the same, so a change of letter case alone is
 never reported.
@@ -428,6 +434,37 @@ API: `GET /api/changes/{id}` and the change lists have `diff_format` (`unified-1
 `{"changes": [{"op": "changed", "path": "$.price", "old": "10", "new": "12"}, …],
 "truncated": false, "approximate": false}` (values as compact JSON text; `old` is
 null for an addition, `new` for a removal).
+
+## Settings versions
+
+Everything that decides which text is compared (what is watched, the ignore rules,
+the letter case option) is one **settings version** of the monitor: version 1 when it
+is created, then 2, 3, … each time you save a change under **Comparison settings**.
+Versions never change afterwards, and every saved text records the version that made
+it, so old history stays readable exactly as it was. Name, interval and URL edits keep
+the version.
+
+- Texts are only compared with texts of the same version: the first check after a
+  change saves a **new baseline**, and no change is reported for it (you changed
+  the settings, the page didn't necessarily change).
+- The **Settings** tab lists every version, newest first: what it watched, its rules,
+  the letter case option, since when, and how many saved versions it made.
+- The **Check history** says why each baseline is one: *first check*, *new URL*, *new
+  settings (version N)*, or *an update of ChangeJo changed how the text is made*.
+  This is worked out from the saved version just before it (a check only ever
+  compares with the newest saved version of the same URL and settings), so it is
+  exact also for history saved before V3.
+- Saved versions and checks show their settings version (`settings v2`).
+
+API: `GET /api/monitors/{id}/settings-versions` (newest first; `limit` 1–200,
+`offset`) returns `version`, `created_at`, `extraction_mode`, `extraction_expression`,
+`ignore_rules`, `ignore_case` and `saved_versions`. Check runs have `settings_version`
+(null without a text) and `baseline_reason` (`first_check`, `new_url`, `new_settings`,
+`new_text_rules`, or null).
+
+There is no manual "reset baseline" button: a check always compares with the newest
+saved version, so a reset would change nothing; changing the settings already starts a
+new baseline.
 
 ## Fetch security (SSRF protection)
 

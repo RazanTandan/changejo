@@ -58,10 +58,23 @@ export function ChangeView({ id }: { id: string }) {
             c.monitor_url
           )}
         </dd>
+        {c.current_observation.requested_url !== c.monitor_url && (
+          <>
+            <dt>Checked URL</dt>
+            <dd className="break">
+              {c.current_observation.requested_url}{" "}
+              <span className="muted">(the monitor’s URL was changed since)</span>
+            </dd>
+          </>
+        )}
         <dt>Previous version</dt>
-        <dd>{formatDateTime(c.previous_observation.fetched_at)}</dd>
+        <dd>
+          <VersionLink observation={c.previous_observation} />
+        </dd>
         <dt>Current version</dt>
-        <dd>{formatDateTime(c.current_observation.fetched_at)}</dd>
+        <dd>
+          <VersionLink observation={c.current_observation} />
+        </dd>
         <dt>Summary</dt>
         <dd>
           {summaryParts(c).join(" · ")}
@@ -70,6 +83,7 @@ export function ChangeView({ id }: { id: string }) {
           {(c.diff_truncated || c.json_diff?.truncated) && " · diff cut off"}
         </dd>
       </dl>
+      <Diagnostics change={c} />
       {c.diff_approximate && (
         <Notice tone="info">
           This change was too large to compare line by line, so the changed block is shown as
@@ -112,6 +126,86 @@ export function ChangeView({ id }: { id: string }) {
   );
 }
 
+function VersionLink({ observation }: { observation: Observation }) {
+  return (
+    <>
+      <Link href={`/observations/${observation.id}`}>{formatDateTime(observation.fetched_at)}</Link>
+      {observation.text_truncated && (
+        <span className="muted"> (text cut at the configured size limit)</span>
+      )}
+    </>
+  );
+}
+
+const FORMATS: Record<string, string> = {
+  "text-1": "page text after the standard clean-up (text-1)",
+  "json-1": "canonical JSON (json-1)",
+};
+
+/** How the two versions were made and compared: everything needed to judge
+ * whether the change is real or caused by the settings. */
+function Diagnostics({ change }: { change: ChangeDetail }) {
+  const current = change.current_observation;
+  const previous = change.previous_observation;
+  const unit = isJson(current.extraction_mode) ? "value" : "element";
+  return (
+    <details className="card diagnostics">
+      <summary>How this change was found</summary>
+      <dl className="facts">
+        <dt>Watched</dt>
+        <dd className="break">
+          {describeWatch(current.extraction_mode, current.extraction_expression)}
+          {current.match_count !== null && (
+            <span className="muted">
+              {" "}
+              — {formatCount(previous.match_count ?? 0)} → {formatCount(current.match_count)} match
+              {current.match_count === 1 ? "" : "es"}
+            </span>
+          )}
+        </dd>
+        <dt>Settings</dt>
+        <dd>
+          version {current.settings_version}
+          <span className="muted"> (both versions were made with it)</span>
+        </dd>
+        <dt>Compared</dt>
+        <dd>{FORMATS[current.comparison_format] ?? current.comparison_format}</dd>
+        <dt>Ignore rules</dt>
+        <dd>
+          {current.ignore_rules.length === 0 ? (
+            "none"
+          ) : (
+            <ul className="plain-list">
+              {current.ignore_rules.map((rule, index) => {
+                const before = previous.ignore_rules[index]?.match_count ?? 0;
+                return (
+                  <li key={`${rule.kind}:${rule.expression}`} className="break">
+                    {describeRule(rule)}{" "}
+                    <span className="muted">
+                      — removed {formatCount(rule.match_count)} {unit}
+                      {rule.match_count === 1 ? "" : "s"} now, {formatCount(before)} before
+                    </span>
+                  </li>
+                );
+              })}
+            </ul>
+          )}
+        </dd>
+        <dt>Letter case</dt>
+        <dd>{current.ignore_case ? "ignored (compared in lower case)" : "counts"}</dd>
+        <dt>Diff</dt>
+        <dd>
+          {change.diff_format === "json-1"
+            ? "line by line and by JSON path"
+            : "line by line, changed words highlighted"}
+          {change.diff_truncated && " · cut off (too large to show in full)"}
+          {change.diff_approximate && " · approximate (too large to match line by line)"}
+        </dd>
+      </dl>
+    </details>
+  );
+}
+
 function FullText({ label, observation }: { label: string; observation: Observation }) {
   return (
     <details className="card">
@@ -150,6 +244,10 @@ export function ObservationView({ id }: { id: string }) {
         </dd>
         <dt>Watched</dt>
         <dd className="break">{describeWatch(o.extraction_mode, o.extraction_expression)}</dd>
+        <dt>Settings</dt>
+        <dd>
+          version {o.settings_version} · {FORMATS[o.comparison_format] ?? o.comparison_format}
+        </dd>
         {o.match_count !== null && (
           <>
             <dt>Matches</dt>

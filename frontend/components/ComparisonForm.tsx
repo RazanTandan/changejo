@@ -98,14 +98,13 @@ export function ComparisonForm({
   return (
     <form
       className="stack url-change"
-      aria-labelledby="compared-title"
+      aria-label="Ignore rules and normalization"
       onSubmit={(event) => {
         event.preventDefault();
         if (!unchanged) setConfirming(true);
       }}
     >
-      <h3 id="compared-title">What is compared</h3>
-      <h4>Ignore rules</h4>
+      <h3>Ignore rules</h3>
       <p className="muted small">
         Leave out details that change all the time, such as a timestamp, a visitor counter or an ad.
         Rules only remove {what} <em>inside</em> what is watched, and every check shows how many
@@ -185,6 +184,32 @@ export function ComparisonForm({
         </ul>
       </div>
 
+      <h3>Normalization</h3>
+      <details className="explain">
+        <summary>The standard clean-up (always on)</summary>
+        {json ? (
+          <p className="muted small">
+            JSON is compared as <strong>canonical JSON</strong>: keys sorted, the same indentation,
+            arrays kept in their order. Key order and spacing never count as a change; every value
+            and its type still do (1, “1” and 1.0 differ).
+          </p>
+        ) : (
+          <>
+            <p className="muted small">
+              Before comparing, the text is cleaned of formatting noise only. Words, numbers, dates,
+              prices, punctuation, URLs and line order are never changed.
+            </p>
+            <ol className="muted small">
+              <li>Line endings are made the same.</li>
+              <li>Invisible characters (zero-width spaces, soft hyphens, …) are removed.</li>
+              <li>Special spaces (non-breaking, thin, …) and tabs become normal spaces.</li>
+              <li>Accented letters written in two ways become the same (Unicode NFC).</li>
+              <li>Runs of spaces become one space, and lines are trimmed.</li>
+              <li>At most one blank line in a row.</li>
+            </ol>
+          </>
+        )}
+      </details>
       <h4>Letter case</h4>
       {json ? (
         <p className="muted small">

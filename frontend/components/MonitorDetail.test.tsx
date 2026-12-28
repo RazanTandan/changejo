@@ -37,6 +37,12 @@ function routes(extra: Record<string, () => Response> = {}) {
   });
 }
 
+async function openComparisonSettings() {
+  fireEvent.click(await screen.findByText("Comparison settings"));
+  // The card's content appears with the details element's "toggle" event.
+  await screen.findByRole("heading", { name: "What is watched" });
+}
+
 describe("MonitorDetail", () => {
   it("rejects ids that are not positive integers without calling the API", () => {
     const api = routes();
@@ -105,15 +111,16 @@ describe("MonitorDetail dialogs", () => {
   it("gives each confirmation dialog its own accessible name", async () => {
     routes();
     render(<MonitorDetail id="1" />);
-    await screen.findByRole("button", { name: "Edit" });
+    await openComparisonSettings();
     const dialogs = Array.from(document.querySelectorAll("dialog"));
-    expect(dialogs).toHaveLength(3);
+    expect(dialogs).toHaveLength(4);
     const names = dialogs.map(
       (d) => document.getElementById(d.getAttribute("aria-labelledby") ?? "")?.textContent,
     );
-    expect(names).toEqual([
-      "Delete this monitor?",
+    expect(names.sort()).toEqual([
       "Change the URL and start a new baseline?",
+      "Delete this monitor?",
+      "Save the comparison settings and start a new baseline?",
       "Watch something else and start a new baseline?",
     ]);
   });
@@ -153,7 +160,7 @@ describe("MonitorDetail: what is watched", () => {
   it("changes what is watched only after confirming the new baseline", async () => {
     const api = routes({ "PATCH /monitors/1": () => json(monitor()) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     const change = screen.getByRole("button", { name: "Change what is watched…" });
     expect((change as HTMLButtonElement).disabled).toBe(true); // nothing changed yet
 
@@ -197,7 +204,7 @@ describe("MonitorDetail: what is watched", () => {
         }),
     });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     selectOption("What to watch", "Part of the page (CSS selector)");
     fireEvent.change(screen.getByLabelText("CSS selector"), { target: { value: "h1" } });
     fireEvent.click(screen.getByRole("button", { name: "Preview" }));
@@ -216,7 +223,7 @@ describe("MonitorDetail: what is watched", () => {
       "PATCH /monitors/1": () => json(monitor()),
     });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     selectOption("What to watch", "Whole page");
     fireEvent.click(screen.getByRole("button", { name: "Change what is watched…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Change what is watched" }));
@@ -245,6 +252,8 @@ describe("MonitorDetail: retries and conditional requests", () => {
     retry_at: null,
     failure_category: null,
     temporary_failure: null,
+    settings_version: null,
+    baseline_reason: null,
     ...overrides,
   });
 
@@ -336,7 +345,7 @@ describe("MonitorDetail: ignore rules", () => {
   it("saves new rules with one PATCH after confirming", async () => {
     const api = routes({ "PATCH /monitors/1": () => json(monitor({ ignore_rules: rules })) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     fireEvent.change(screen.getByLabelText("Add a rule"), { target: { value: ".date" } });
     fireEvent.click(screen.getByRole("button", { name: "Add" }));
     fireEvent.click(screen.getByRole("button", { name: "Save comparison settings…" }));
@@ -349,7 +358,7 @@ describe("MonitorDetail: ignore rules", () => {
   it("previews a new selection with the current rules when they fit", async () => {
     const api = routes({ "GET /monitors/1": () => json(monitor({ ignore_rules: rules })) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
     await waitFor(() => expect(api.calls.some((c) => c.path === "/monitors/preview")).toBe(true));
     expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
@@ -362,7 +371,7 @@ describe("MonitorDetail: ignore rules", () => {
   it("warns that HTML rules must go before switching to JSON", async () => {
     routes({ "GET /monitors/1": () => json(monitor({ ignore_rules: rules })) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     expect(screen.queryByText(/The current ignore rules are for HTML/)).toBeNull();
     const select = (await screen.findByLabelText("What to watch")) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "json_full" } });
@@ -388,7 +397,7 @@ describe("MonitorDetail: letter case", () => {
   it("saves the option with one PATCH after confirming", async () => {
     const api = routes({ "PATCH /monitors/1": () => json(monitor({ ignore_case: true })) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     fireEvent.click(screen.getByLabelText("Ignore letter case"));
     fireEvent.click(screen.getByRole("button", { name: "Save comparison settings…" }));
     fireEvent.click(await screen.findByRole("button", { name: "Save comparison settings" }));
@@ -401,7 +410,7 @@ describe("MonitorDetail: letter case", () => {
   it("previews a new selection with the option, and warns before switching to JSON", async () => {
     const api = routes({ "GET /monitors/1": () => json(monitor({ ignore_case: true })) });
     render(<MonitorDetail id="1" />);
-    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    await openComparisonSettings();
     fireEvent.click(await screen.findByRole("button", { name: "Preview" }));
     await waitFor(() => expect(api.calls.some((c) => c.path === "/monitors/preview")).toBe(true));
     expect(api.calls.find((c) => c.path === "/monitors/preview")?.body).toEqual({
@@ -414,5 +423,187 @@ describe("MonitorDetail: letter case", () => {
     const select = (await screen.findByLabelText("What to watch")) as HTMLSelectElement;
     fireEvent.change(select, { target: { value: "json_full" } });
     expect(screen.getByText(/only works for web pages/)).toBeTruthy();
+  });
+});
+
+describe("MonitorDetail: comparison settings and settings history", () => {
+  const checkRun = (overrides: Record<string, unknown>) => ({
+    id: 1,
+    monitor_id: 1,
+    started_at: "2026-12-10T12:00:00Z",
+    finished_at: "2026-12-10T12:00:01Z",
+    status: "baseline",
+    http_status_code: 200,
+    duration_ms: 1000,
+    error_code: null,
+    error_message: null,
+    observation_id: 5,
+    attempt: 1,
+    not_modified: false,
+    retry_after_seconds: null,
+    retry_at: null,
+    failure_category: null,
+    temporary_failure: null,
+    settings_version: 1,
+    baseline_reason: "first_check",
+    ...overrides,
+  });
+
+  it("keeps the comparison settings collapsed, with a summary", async () => {
+    routes({
+      "GET /monitors/1": () =>
+        json(monitor({ settings_version: 3, ignore_rules: [{ kind: "css", expression: ".a" }] })),
+    });
+    render(<MonitorDetail id="1" />);
+    const title = await screen.findByText("Comparison settings");
+    expect(title.closest("details")?.open).toBe(false);
+    expect(title.nextElementSibling?.textContent).toBe("version 3 · Whole page · 1 ignore rule");
+    expect(screen.queryByRole("heading", { name: "What is watched" })).toBeNull();
+    expect(screen.queryByLabelText("Add a rule")).toBeNull();
+
+    await openComparisonSettings();
+    expect(screen.getByRole("heading", { name: "Ignore rules" })).toBeTruthy();
+    expect(screen.getByRole("heading", { name: "Normalization" })).toBeTruthy();
+    expect(screen.getByText("The standard clean-up (always on)")).toBeTruthy();
+    expect(screen.getByText(/Accented letters written in two ways/)).toBeTruthy();
+  });
+
+  it("explains canonical JSON for JSON monitors", async () => {
+    routes({ "GET /monitors/1": () => json(monitor({ extraction_mode: "json_full" })) });
+    render(<MonitorDetail id="1" />);
+    await openComparisonSettings();
+    expect(screen.getByText(/JSON is compared as/).textContent).toContain("canonical JSON");
+    expect(screen.queryByText(/Accented letters/)).toBeNull();
+  });
+
+  it("leaves only name, schedule and URL in the Edit panel", async () => {
+    routes();
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    expect(screen.getByLabelText("Name")).toBeTruthy();
+    expect(screen.getByLabelText("New URL")).toBeTruthy();
+    expect(screen.queryByLabelText("What to watch")).toBeNull();
+    expect(screen.queryByLabelText("Add a rule")).toBeNull();
+  });
+
+  it("says why a check saved a baseline", async () => {
+    routes({
+      "POST /monitors/1/check": () =>
+        json(checkRun({ settings_version: 2, baseline_reason: "new_settings" })),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("button", { name: "Check now" }));
+    expect(
+      await screen.findByText("Check finished: baseline saved (new settings (version 2)).", {
+        exact: false,
+      }),
+    ).toBeTruthy();
+  });
+
+  it("shows the settings version and baseline reason in the check history", async () => {
+    routes({
+      "GET /monitors/1/checks": () =>
+        json(
+          page([
+            checkRun({ id: 3, settings_version: 2, baseline_reason: "new_settings" }),
+            checkRun({ id: 2, status: "unchanged", baseline_reason: null }),
+            checkRun({
+              id: 1,
+              status: "failed",
+              observation_id: null,
+              settings_version: null,
+              baseline_reason: null,
+              error_code: "http_error",
+              error_message: "The website returned HTTP 404",
+              failure_category: "client_error",
+            }),
+          ]),
+        ),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Check history" }));
+    const rows = await screen.findAllByRole("row");
+    const cells = rows.slice(1).map((row) => row.textContent);
+    expect(cells[0]).toContain("new settings (version 2)");
+    expect(cells[0]).toContain("settings v2");
+    expect(cells[1]).toContain("settings v1");
+    expect(cells[1]).not.toContain("first check");
+    expect(cells[2]).not.toContain("settings v");
+  });
+
+  it("lists the settings versions, newest first", async () => {
+    routes({
+      "GET /monitors/1": () => json(monitor({ settings_version: 2 })),
+      "GET /monitors/1/settings-versions": () =>
+        json(
+          page([
+            {
+              version: 2,
+              created_at: "2026-12-11T10:00:00Z",
+              extraction_mode: "html_css_selector",
+              extraction_expression: "#price",
+              ignore_rules: [{ kind: "css", expression: ".date" }],
+              ignore_case: true,
+              saved_versions: 1,
+            },
+            {
+              version: 1,
+              created_at: "2026-12-10T10:00:00Z",
+              extraction_mode: "html_full_page",
+              extraction_expression: null,
+              ignore_rules: [],
+              ignore_case: false,
+              saved_versions: 4,
+            },
+          ]),
+        ),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Settings" }));
+    const items = await screen.findAllByText(/^Version \d$/);
+    expect(items.map((item) => item.textContent)).toEqual(["Version 2", "Version 1"]);
+    const [newest, oldest] = items.map((item) => item.closest("li")!.textContent);
+    expect(newest).toContain("current");
+    expect(newest).toContain("1 saved version");
+    expect(newest).toContain("CSS selector: #price");
+    expect(newest).toContain("CSS selector: .date");
+    expect(newest).toContain("Letter caseignored");
+    expect(oldest).not.toContain("current");
+    expect(oldest).toContain("4 saved versions");
+    expect(oldest).toContain("Ignoringnothing");
+  });
+
+  it("names the settings version of each saved version", async () => {
+    routes({
+      "GET /monitors/1": () => json(monitor({ url_revision: 2, settings_version: 2 })),
+      "GET /monitors/1/observations": () =>
+        json(
+          page([
+            {
+              id: 5,
+              monitor_id: 1,
+              url_revision: 1,
+              fetched_at: "2026-12-10T12:00:00Z",
+              requested_url: "https://example.com/news",
+              final_url: "https://example.com/news",
+              http_status_code: 200,
+              content_type: "text/html",
+              content_hash: "h",
+              text_length: 10,
+              text_truncated: false,
+              response_bytes: 100,
+              extractor_version: "1",
+              extraction_mode: "html_full_page",
+              extraction_expression: null,
+              match_count: null,
+              settings_version: 1,
+              comparison_format: "text-1",
+            },
+          ]),
+        ),
+    });
+    render(<MonitorDetail id="1" />);
+    fireEvent.click(await screen.findByRole("tab", { name: "Saved versions" }));
+    expect(await screen.findByText(/settings v1 · older settings/)).toBeTruthy();
   });
 });
