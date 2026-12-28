@@ -18,8 +18,12 @@ text changes and shows what changed.
 > modified" responses), and the check history explains every failure. Coming from V1?
 > See [Upgrading](#upgrading).
 >
-> **V3 in progress** (design: [docs/v3-design.md](docs/v3-design.md)): ignore rules,
-> versioned comparison settings, clearer text and JSON diffs.
+> **V3 complete** (Milestones 0–6; design: [docs/v3-design.md](docs/v3-design.md),
+> release check: [docs/v3-release-report.md](docs/v3-release-report.md)). Ignore rules
+> (CSS, XPath, JSONPath) remove noise such as clocks and counters before comparing;
+> an optional "ignore letter case"; every settings change is a numbered settings
+> version that starts a deliberate baseline; changes show a summary, word highlights
+> and, for JSON, the changed paths. Coming from V2? See [Upgrading](#upgrading).
 
 > **Security:** This app has **no authentication**. Run it only on your own machine
 > (`127.0.0.1`) or a trusted private network. Never expose it to the public internet.
@@ -728,10 +732,10 @@ start both again; the backend migrates the database at startup.
 that a newer one has upgraded (its log says `Can't locate revision`; with Docker the
 backend keeps restarting and nothing is changed). To go back, check out the older
 version and restore the backup made before the upgrade; checks made since the upgrade
-are lost. With Docker, for V1:
+are lost. With Docker, for V2 (for V1 use `6903397`, the last V1 commit):
 
 ```powershell
-git checkout 6903397          # the last V1 commit (git checkout main returns to V2)
+git checkout 6060d8c          # the last V2 commit (git checkout main returns to V3)
 docker compose build
 docker compose stop backend
 docker compose run --rm --no-deps -v ./data/docker-backups/changejo-20261228-061752.db:/restore.db:ro backend python -m app.tools.backup restore /restore.db
@@ -745,6 +749,14 @@ Docker Compose project, with the V1 images and then the V2 images: backup, upgra
 every old row compared (all unchanged), checks through the dashboard; V1 started on
 the upgraded database (refused, nothing changed); the rollback above; and upgrading
 again. See [docs/v2-release-report.md](docs/v2-release-report.md).
+
+How this was verified (V2 → V3): the same steps on a copy of a real V2 database, with
+the V2 images and then the V3 images (every old row unchanged; the next check
+compared with the last V2 version, no new baseline), including V2 refusing the
+upgraded database, the rollback above and upgrading again; and a copy of a real V1
+database upgraded straight to V3. See [docs/v3-release-report.md](docs/v3-release-report.md).
+After upgrading to V3, every monitor has settings version 1 (what it watched before,
+no ignore rules); add rules in its **Comparison settings** card when you want them.
 
 ## Troubleshooting
 
@@ -800,6 +812,10 @@ npm run build
 - CSS selectors and XPath see the HTML the server sends, not what JavaScript builds in
   the browser. JSONPath follows RFC 9535 without the regular-expression functions
   (`match`, `search`).
+- Ignore rules remove whole elements (or JSON values), not one attribute or part of
+  a text, and see the same server HTML. A broad rule can hide real changes: watch its
+  match counts. "Ignore letter case" is for web pages only. There are no notification
+  thresholds and no manual baseline reset (a settings change starts a baseline).
 - Retries: at most 2 per scheduled check; a site that is down for longer simply fails
   until its next regular check.
 - Backups are not automatic: run the backup command yourself (for example weekly) and
